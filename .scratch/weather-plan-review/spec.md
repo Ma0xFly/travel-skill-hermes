@@ -3,12 +3,13 @@
 > 权威口径：`docs/任务书-2026-12-18-天气链与plan-review.md`（下文 tickets 由任务书 T1/T2 原文搬运；有出入以任务书为准）。
 > 项目约定：`AGENTS.md`；流程覆盖：`docs/agents/overrides.md`；质量闸门口径：`references/trip-quality-gates.md`。
 
-## 票表（T1 → T2 串行：共用 SKILL.md / README-HERMES.md，不可并行）
+## 票表（01→02 已验收；03=T4 后续票，独立可做）
 
 | 文件 | 内容 | Blocked by | 文件集 |
 |---|---|---|---|
 | `issues/01-weather-chain.md` | `sources_registry.get_weather` + helper 唯一天气入口 + 删 `weather_client.py`/旧 key + 文档同步 | None | `tools/sources_registry.py`、`scripts/helper.py`、`tools/weather_client.py`(删)、`tools/config.py`、`tools/tool_types.py`、`.gitignore`、`reference.md`、`README.md`、`README-HERMES.md`、`INSTALL.md`、`SKILL.md` |
 | `issues/02-plan-review.md` | `tools/plan_review.py` 行程时间账校验（高德实算）+ 单测/fixtures + 文档 | 01 | `tools/plan_review.py`(新)、`tests/test_plan_review.py`(新)、`tests/fixtures/plan_review/*.json`(新)、`SKILL.md`、`reference.md`、`README-HERMES.md` |
+| `issues/03-plan-review-resolve.md` | plan_review 名称/坐标解析增强：`loc` 直填（GCJ-02）/ POI 搜索回退 / 泛称检测（归一化精确匹配）+ 单测 + 文档 | None（T2 已合并在 main） | `tools/plan_review.py`、`tests/test_plan_review.py`、`SKILL.md`、`reference.md` |
 
 ## 公共前提（任务书 §0）
 
@@ -30,4 +31,5 @@
 
 ## 不在本期
 
-- 任务书 `T3`（租房地图「叙事纸色」视觉）属于 `~/.hermes/skills/life/rental-search` 另一个目录，是候选票，不在本期工单与文件集内。
+- 任务书 `T3`（租房地图「叙事纸色」视觉）属于 `~/.hermes/skills/life/rental-search` 另一个目录，已单独完成（rental-search 仓 main 7eb0e1d）。
+- 任务书 `T4` 已拆为 `issues/03-plan-review-resolve.md`（本目录）。
