@@ -58,7 +58,8 @@ class PlanReviewFixtureTests(unittest.TestCase):
         result = pr.review_trip(trip, geocode_fn=fake_geocode, route_fn=fake_route)
         self.assertEqual(result["status"], "pass")
         self.assertEqual(result["exit"], 0)
-        self.assertEqual(result["warnings"], [])
+        self.assertEqual(len(result["warnings"]), 1)
+        self.assertIn("疑似泛称名称", result["warnings"][0])
         self.assertEqual(result["errors"], [])
 
         day = result["days"][0]
@@ -71,6 +72,7 @@ class PlanReviewFixtureTests(unittest.TestCase):
         self.assertEqual(day["unverified_segments"], 0)
         self.assertEqual(day["verdict"], "pass")
         self.assertEqual([seg["mode"] for seg in day["segments"]], ["transit", "walking", "transit"])
+        self.assertEqual([seg["source"] for seg in day["segments"]], ["amap", "amap", "amap"])
 
         md = pr.render_markdown(result)
         self.assertIn("pass", md)
@@ -274,6 +276,226 @@ class PlanReviewExtraCaseTests(unittest.TestCase):
                 result = pr.review_trip(trip, geocode_fn=fake_geocode, route_fn=fake_route)
                 self.assertEqual(result["status"], "error")
                 self.assertEqual(result["exit"], 2)
+
+
+class PlanReviewResolveTests(unittest.TestCase):
+    def test_loc_skips_geocode_and_marks_coord(self):
+        trip = load_fixture("pass.json")
+        trip["days"][0]["start"] = {"name": "酒店", "loc": "121.4700,31.2300"}
+        trip["days"][0]["end"] = {"name": "上海站", "loc": "121.4500,31.2200"}
+        geo_calls = []
+
+        def recording_geocode(name, city):
+            geo_calls.append((name, city))
+            return fake_geocode(name, city)
+
+        result = pr.review_trip(
+            trip, geocode_fn=recording_geocode, route_fn=fake_route
+        )
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["exit"], 0)
+        self.assertEqual(result["warnings"], [])
+        self.assertNotIn("酒店", [name for name, _ in geo_calls])
+        self.assertNotIn("上海站", [name for name, _ in geo_calls])
+        day = result["days"][0]
+        self.assertEqual(day["travel_minutes"], 60)
+        self.assertEqual(day["unverified_segments"], 0)
+        self.assertEqual([seg["source"] for seg in day["segments"]], ["coord", "amap", "coord"])
+
+    def test_stop_loc_is_used_without_geocode(self):
+        trip = load_fixture("pass.json")
+        trip["days"][0]["stops"][0]["loc"] = "121.4900,31.2400"
+        geo_calls = []
+
+        def recording_geocode(name, city):
+            geo_calls.append(name)
+            return fake_geocode(name, city)
+
+        result = pr.review_trip(
+            trip, geocode_fn=recording_geocode, route_fn=fake_route
+        )
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["exit"], 0)
+        self.assertNotIn("上海博物馆", geo_calls)
+        self.assertEqual(
+            [seg["source"] for seg in result["days"][0]["segments"]],
+            ["coord", "coord", "amap"],
+        )
+
+    def test_invalid_loc_is_schema_error(self):
+        base = load_fixture("pass.json")
+        cases = [
+            ("start missing lat", lambda t: t["days"][0].__setitem__(
+                "start", {"name": "酒店", "loc": "121.47"}
+            )),
+            ("end extra component", lambda t: t["days"][0].__setitem__(
+                "end", {"name": "上海站", "loc": "121.47,31.23,5"}
+            )),
+            ("stop not string", lambda t: t["days"][0]["stops"][0].__setitem__("loc", 121.47)),
+        ]
+        for label, mutate in cases:
+            with self.subTest(label=label):
+                trip = copy.deepcopy(base)
+                mutate(trip)
+                result = pr.review_trip(trip, geocode_fn=fake_geocode, route_fn=fake_route)
+                self.assertEqual(result["status"], "error")
+                self.assertEqual(result["exit"], 2)
+                self.assertTrue(any(".loc" in err for err in result["errors"]), result["errors"])
+
+    def test_poi_fallback_after_geocode_failure(self):
+        trip = load_fixture("pass.json")
+        trip["days"][0]["start"] = {"name": "上海虹桥站"}
+        poi_loc = "121.320081,31.193964"
+        search_calls = []
+
+        def fail_hongqiao(name, city):
+            if name == "上海虹桥站":
+                return None
+            return fake_geocode(name, city)
+
+        def search_fn(name, city):
+            search_calls.append((name, city))
+            if name == "上海虹桥站":
+                return [{"name": "上海虹桥站", "location": poi_loc}]
+            return []
+
+        def route_fn(origin_loc, dest_loc, city, mode):
+            if origin_loc == poi_loc:
+                return {"ok": True, "duration_s": 1200, "distance_m": 2100, "error": None}
+            return fake_route(origin_loc, dest_loc, city, mode)
+
+        result = pr.review_trip(
+            trip, geocode_fn=fail_hongqiao, route_fn=route_fn, search_fn=search_fn
+        )
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["exit"], 0)
+        self.assertEqual(result["warnings"], [])
+        self.assertEqual(search_calls, [("上海虹桥站", "上海")])
+        day = result["days"][0]
+        self.assertEqual(day["unverified_segments"], 0)
+        self.assertEqual(day["segments"][0]["source"], "amap_poi")
+        self.assertEqual(day["segments"][0]["minutes"], 20)
+        self.assertEqual(day["travel_minutes"], 60)
+
+    def test_poi_fallback_accepts_query_containing_top1_name(self):
+        trip = load_fixture("pass.json")
+        trip["days"][0]["end"] = {"name": "上海虹桥站"}
+        poi_loc = "121.320081,31.193964"
+
+        def fail_hongqiao(name, city):
+            if name == "上海虹桥站":
+                return None
+            return fake_geocode(name, city)
+
+        def route_fn(origin_loc, dest_loc, city, mode):
+            if dest_loc == poi_loc:
+                return {"ok": True, "duration_s": 1800, "distance_m": 3000, "error": None}
+            return fake_route(origin_loc, dest_loc, city, mode)
+
+        result = pr.review_trip(
+            trip,
+            geocode_fn=fail_hongqiao,
+            route_fn=route_fn,
+            search_fn=lambda name, city: [{"name": "虹桥站", "location": poi_loc}],
+        )
+        day = result["days"][0]
+        self.assertEqual(day["unverified_segments"], 0)
+        self.assertEqual(day["segments"][-1]["source"], "amap_poi")
+        self.assertEqual(day["segments"][-1]["minutes"], 30)
+
+    def test_poi_fallback_rejects_mismatched_top1(self):
+        trip = load_fixture("pass.json")
+        trip["days"][0]["end"] = {"name": "上海站"}
+
+        def fail_end(name, city):
+            if name == "上海站":
+                return None
+            return fake_geocode(name, city)
+
+        result = pr.review_trip(
+            trip,
+            geocode_fn=fail_end,
+            route_fn=fake_route,
+            search_fn=lambda name, city: [
+                {"name": "上海某快捷酒店", "location": "121.4000,31.2000"}
+            ],
+        )
+        day = result["days"][0]
+        self.assertEqual(day["unverified_segments"], 1)
+        seg = day["segments"][-1]
+        self.assertEqual(seg["source"], "unverified")
+        self.assertIn("POI 未命中", seg["reason"])
+
+    def test_generic_names_warn_and_skip_poi(self):
+        for generic in ["酒店", "酒店 附近", "酒店\u3000附近", "火车站周边"]:
+            with self.subTest(name=generic):
+                trip = load_fixture("pass.json")
+                trip["days"][0]["start"] = {"name": generic}
+                search_calls = []
+
+                def geo(name, city):
+                    if name == generic:
+                        return None
+                    return fake_geocode(name, city)
+
+                def search_fn(name, city):
+                    search_calls.append((name, city))
+                    return [{"name": name, "location": "121.4700,31.2300"}]
+
+                result = pr.review_trip(
+                    trip, geocode_fn=geo, route_fn=fake_route, search_fn=search_fn
+                )
+                self.assertTrue(
+                    any("疑似泛称名称" in w and "loc" in w for w in result["warnings"]),
+                    result["warnings"],
+                )
+                self.assertEqual(search_calls, [])
+                self.assertEqual(result["status"], "pass")
+                self.assertEqual(result["exit"], 0)
+                day = result["days"][0]
+                self.assertEqual(day["unverified_segments"], 1)
+                self.assertEqual(day["segments"][0]["source"], "unverified")
+                self.assertIn("geocode 无结果", day["segments"][0]["reason"])
+                self.assertEqual(day["verdict"], "pass_with_warnings")
+
+    def test_specific_names_are_not_generic(self):
+        for specific in ["如家酒店", "全季酒店", "虹桥火车站"]:
+            with self.subTest(name=specific):
+                trip = load_fixture("pass.json")
+                trip["days"][0]["start"] = {"name": specific}
+                poi_loc = "121.4600,31.2100"
+                search_calls = []
+
+                def geo(name, city):
+                    if name == specific:
+                        return None
+                    return fake_geocode(name, city)
+
+                def search_fn(name, city):
+                    search_calls.append((name, city))
+                    if name == specific:
+                        return [{"name": specific, "location": poi_loc}]
+                    return []
+
+                def route_fn(origin_loc, dest_loc, city, mode):
+                    if origin_loc == poi_loc:
+                        return {"ok": True, "duration_s": 600, "distance_m": 1000, "error": None}
+                    return fake_route(origin_loc, dest_loc, city, mode)
+
+                result = pr.review_trip(
+                    trip, geocode_fn=geo, route_fn=route_fn, search_fn=search_fn
+                )
+                self.assertEqual(result["status"], "pass")
+                self.assertEqual(result["exit"], 0)
+                self.assertEqual(result["warnings"], [])
+                self.assertFalse(
+                    any("疑似泛称名称" in w for w in result["warnings"]), result["warnings"]
+                )
+                self.assertEqual(search_calls, [(specific, "上海")])
+                day = result["days"][0]
+                self.assertEqual(day["unverified_segments"], 0)
+                self.assertEqual(day["segments"][0]["source"], "amap_poi")
+                self.assertEqual(day["travel_minutes"], 50)
 
 
 class PlanReviewCLITests(unittest.TestCase):

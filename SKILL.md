@@ -260,6 +260,7 @@ read-when: >
 - `status` 为 `pass` 才可当完整通过交付；`incomplete`（缺 `start`/`end`）必须在交付物里写明「首末段未纳入」或补齐 `start`/`end` 重跑；`fail` 必须改行程（拆天/删点/调 window/补缓冲），**不得只改数字凑通过**。
 - 口径：`available = window − fixed`，`total = travel + visit + meal_rest + buffer`，`slack = available − total`。`travel` 必须用高德 `amap_client.plan_route` 实算，不能用直线距离或经验常数；直线距离只用于缺省选方式（`<1500m` 步行，否则公交）。超时只能改行程，禁止改大 available 或压游览时长。
 - 节点链 `[start] + stops + [end]`：酒店→首站、末站→车站/酒店常最长；缺任一端只能标 `incomplete`，不得宣称「时间账通过」。跨城 stop 必须带 `city`，否则 geocode 会串到同名 POI；高德 transit 必须传**起点**城市，缺 city 的段标 `unverified`。
+- `start`/`end`/`stops` 必须写具体名称（如「上海虹桥站」「全季酒店(虹桥店)」），**禁止只写「酒店」「车站」这类泛称**；已知坐标可直接写 `loc`（`"lng,lat"`）。**`loc` 只收 GCJ-02（高德/国内地图坐标），不要填 GPS/WGS-84 原始经纬度，会偏几百米**；有 `loc` 时不调 geocode，分段来源标 `coord`。泛称（整串归一化精确匹配）无 `loc` 会给 warning 且不回退 POI 搜索；非泛称 geocode 失败时才回退高德 POI，首条名称匹配才采信并标 `amap_poi`，否则仍 `unverified`。
 - `unverified` 段不许用直线距离顶分钟数：当天剩余余量 ≥30 分钟可告警放行（`pass_with_warnings`），<30 分钟判失败。
 - `trip.json` 格式示例（含 `days` 字段）：
   ```json
@@ -269,7 +270,7 @@ read-when: >
     "spatial_notes": "同属黄浦片区，步行衔接，无折返。",
     "days": [{
       "date": "2026-10-03", "city": "上海", "window": ["09:00", "20:00"],
-      "start": {"name": "酒店"}, "end": {"name": "上海站"},
+      "start": {"name": "全季酒店(虹桥店)"}, "end": {"name": "上海虹桥站"},
       "stops": [
         {"name": "上海博物馆", "visit_minutes": 180, "basis": "官网建议 2-3 小时"}
       ],
@@ -277,7 +278,7 @@ read-when: >
     }]
   }
   ```
-  `items` 同时供 `booking_timeline.py` 使用；字段表、状态与退出码见 `reference.md` §8.6 与 `references/trip-quality-gates.md`。
+  已知高德坐标时节点可加 `"loc": "121.4745,31.2294"`（GCJ-02）。`items` 同时供 `booking_timeline.py` 使用；字段表、状态与退出码见 `reference.md` §8.6 与 `references/trip-quality-gates.md`。
 
 ### 天气信源按日期跨度选择（硬规则）
 

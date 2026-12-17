@@ -29,15 +29,20 @@ import amap_client  # noqa: E402
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+LOC_RE = re.compile(r"^-?\d+(\.\d+)?,-?\d+(\.\d+)?$")
+# 泛称只认归一化后的整串；子串匹配会误杀「如家酒店」「虹桥火车站」等具体名称。
+GENERIC_NODE_RE = re.compile(
+    r"^(酒店|宾馆|民宿|客栈|住处|车站|火车站|机场|码头)(附近|周边)?$"
+)
 ALLOWED_MODES = {"walking", "transit", "driving"}
 ALLOWED_TOP_KEYS = {"title", "items", "spatial_notes", "days"}
 ALLOWED_DAY_KEYS = {
     "date", "city", "window", "start", "end", "fixed", "stops",
     "meal_rest_minutes", "buffer_minutes",
 }
-ALLOWED_START_KEYS = {"name", "city"}
-ALLOWED_END_KEYS = {"name", "city", "mode"}
-ALLOWED_STOP_KEYS = {"name", "city", "visit_minutes", "basis", "mode"}
+ALLOWED_START_KEYS = {"name", "city", "loc"}
+ALLOWED_END_KEYS = {"name", "city", "mode", "loc"}
+ALLOWED_STOP_KEYS = {"name", "city", "visit_minutes", "basis", "mode", "loc"}
 ALLOWED_FIXED_KEYS = {"label", "start", "end"}
 ALLOWED_ITEM_KEYS = {"name", "city", "visit_date"}
 SUMMARY_DAY_KEYS = (
@@ -69,6 +74,10 @@ def _parse_time_str(value) -> int | None:
     return int(hour) * 60 + int(minute)
 
 
+def _valid_loc_str(value) -> bool:
+    return isinstance(value, str) and LOC_RE.match(value) is not None
+
+
 def _validate_node(raw, path: str, errors: list[str], *, allow_mode: bool):
     if raw is None:
         return None
@@ -77,7 +86,7 @@ def _validate_node(raw, path: str, errors: list[str], *, allow_mode: bool):
         if not name:
             errors.append(f"{path} 不能为空字符串")
             return None
-        return {"name": name, "city": None, "mode": None}
+        return {"name": name, "city": None, "mode": None, "loc": None}
     if not isinstance(raw, dict):
         errors.append(f"{path} 必须是字符串或对象")
         return None
@@ -97,7 +106,17 @@ def _validate_node(raw, path: str, errors: list[str], *, allow_mode: bool):
     if mode is not None and (not isinstance(mode, str) or mode not in ALLOWED_MODES):
         errors.append(f"{path}.mode 不合法：{mode!r}")
         mode = None
-    return {"name": name.strip(), "city": city.strip() if city else None, "mode": mode}
+    loc = raw.get("loc")
+    if loc is not None and not _valid_loc_str(loc):
+        # loc 只收 GCJ-02（高德坐标）的 "lng,lat"；WGS-84 会在国内底图上偏几百米。
+        errors.append(f"{path}.loc 必须是 GCJ-02 坐标 \"lng,lat\"：{loc!r}")
+        loc = None
+    return {
+        "name": name.strip(),
+        "city": city.strip() if city else None,
+        "mode": mode,
+        "loc": loc,
+    }
 
 
 def _validate_trip(trip) -> tuple[dict | None, list[str]]:
@@ -229,12 +248,17 @@ def _validate_trip(trip) -> tuple[dict | None, list[str]]:
             ):
                 errors.append(f"{spath}.mode 不合法：{stop_mode!r}")
                 stop_mode = None
+            stop_loc = stop.get("loc")
+            if stop_loc is not None and not _valid_loc_str(stop_loc):
+                errors.append(f"{spath}.loc 必须是 GCJ-02 坐标 \"lng,lat\"：{stop_loc!r}")
+                stop_loc = None
             stops.append({
                 "name": name.strip(),
                 "city": stop_city.strip() if stop_city else None,
                 "visit_minutes": visit_minutes,
                 "basis": basis.strip() if isinstance(basis, str) else "",
                 "mode": stop_mode,
+                "loc": stop_loc,
             })
 
         fixed_raw = day.get("fixed", [])
@@ -380,8 +404,53 @@ def _resolve_node_city(node: dict, day_city: str) -> str:
     return city if city else day_city
 
 
-def review_trip(trip, *, geocode_fn=None, route_fn=None) -> dict:
-    """校验行程时间账；默认调用高德，单测可注入 geocode_fn / route_fn 避免联网。"""
+def _is_generic_name(name: str) -> bool:
+    """去掉全部空白（含全角空格）后整串精确匹配，绝不做子串判断。"""
+    if not isinstance(name, str):
+        return False
+    normalized = re.sub(r"[\s\u3000]+", "", name)
+    return bool(normalized) and GENERIC_NODE_RE.fullmatch(normalized) is not None
+
+
+def _default_search_poi(name: str, city: str):
+    try:
+        result = amap_client.search_poi(name, city)
+    except Exception:
+        return None
+    if not getattr(result, "ok", False):
+        return None
+    data = getattr(result, "data", None)
+    return data if isinstance(data, list) else None
+
+
+def _top_poi(result) -> tuple[str, str] | None:
+    if not isinstance(result, list) or not result:
+        return None
+    top = result[0]
+    if isinstance(top, dict):
+        poi_name, location = top.get("name"), top.get("location")
+    else:
+        poi_name, location = getattr(top, "name", None), getattr(top, "location", None)
+    if not isinstance(poi_name, str) or not isinstance(location, str):
+        return None
+    poi_name, location = poi_name.strip(), location.strip()
+    if not poi_name or _parse_location(location) is None:
+        return None
+    return poi_name, location
+
+
+def _poi_matches_query(query: str, poi_name: str) -> bool:
+    query = query.strip()
+    poi_name = poi_name.strip()
+    if not query or not poi_name:
+        return False
+    if len(query) >= 2 and query in poi_name:
+        return True
+    return poi_name in query
+
+
+def review_trip(trip, *, geocode_fn=None, route_fn=None, search_fn=None) -> dict:
+    """校验行程时间账；默认调用高德，单测可注入 geocode_fn / route_fn / search_fn 避免联网。"""
     normalized, schema_errors = _validate_trip(trip)
     if schema_errors:
         title = ""
@@ -398,6 +467,7 @@ def review_trip(trip, *, geocode_fn=None, route_fn=None) -> dict:
 
     geocode = geocode_fn or _default_geocode
     route = route_fn or _default_route
+    search_poi = search_fn or _default_search_poi
     title = normalized["title"]
     warnings: list[str] = []
     errors: list[str] = []
@@ -410,23 +480,40 @@ def review_trip(trip, *, geocode_fn=None, route_fn=None) -> dict:
                 f"日期未覆盖：{item['visit_date']}（{item['name']} 的 visit_date 未出现在 days 中）"
             )
 
-    geo_cache: dict[tuple[str, str], tuple[str | None, str | None]] = {}
+    geo_cache: dict[tuple[str, str], tuple[str | None, str | None, str | None]] = {}
 
-    def resolve_geo(name: str, city: str) -> tuple[str | None, str | None]:
+    def resolve_geo(name: str, city: str) -> tuple[str | None, str | None, str | None]:
         key = (name, city)
         if key in geo_cache:
             return geo_cache[key]
         try:
             location = geocode(name, city)
         except Exception as exc:
-            geo_cache[key] = (None, f"geocode 异常：{exc}")
-            return geo_cache[key]
-        if not location:
-            geo_cache[key] = (None, "geocode 无结果")
-        elif _parse_location(location) is None:
-            geo_cache[key] = (None, f"坐标格式无效：{location!r}")
+            location, reason = None, f"geocode 异常：{exc}"
         else:
-            geo_cache[key] = (location, None)
+            if not location:
+                location, reason = None, "geocode 无结果"
+            elif _parse_location(location) is None:
+                location, reason = None, f"坐标格式无效：{location!r}"
+            else:
+                reason = None
+        if location is not None:
+            geo_cache[key] = (location, None, "amap")
+            return geo_cache[key]
+        # 泛称禁止 POI 回退：随便抓一个酒店当起点比 unverified 更糟。
+        if not _is_generic_name(name):
+            poi_result = None
+            poi_reason = "POI 未命中"
+            try:
+                poi_result = search_poi(name, city)
+            except Exception as exc:
+                poi_reason = f"POI 搜索异常：{exc}"
+            top = _top_poi(poi_result)
+            if top is not None and _poi_matches_query(name, top[0]):
+                geo_cache[key] = (top[1], None, "amap_poi")
+                return geo_cache[key]
+            reason = f"{reason}；{poi_reason}"
+        geo_cache[key] = (None, reason, None)
         return geo_cache[key]
 
     for day in normalized["days"]:
@@ -436,33 +523,50 @@ def review_trip(trip, *, geocode_fn=None, route_fn=None) -> dict:
         if day["start"] is not None:
             nodes.append({
                 "kind": "start",
+                "label": "start",
                 "name": day["start"]["name"],
                 "city": _resolve_node_city(day["start"], day_city),
                 "mode": None,
+                "loc": day["start"].get("loc"),
             })
-        for stop in day["stops"]:
+        for sidx, stop in enumerate(day["stops"]):
             nodes.append({
                 "kind": "stop",
+                "label": f"stops[{sidx}]",
                 "name": stop["name"],
                 "city": _resolve_node_city(stop, day_city),
                 "mode": stop.get("mode"),
+                "loc": stop.get("loc"),
             })
         if day["end"] is not None:
             nodes.append({
                 "kind": "end",
+                "label": "end",
                 "name": day["end"]["name"],
                 "city": _resolve_node_city(day["end"], day_city),
                 "mode": day["end"].get("mode"),
+                "loc": day["end"].get("loc"),
             })
+
+        for node in nodes:
+            if not node.get("loc") and _is_generic_name(node["name"]):
+                warnings.append(
+                    f"{day_date} {node['label']}「{node['name']}」"
+                    "疑似泛称名称，请改具体店名/站名或补 loc"
+                )
 
         segments: list[dict] = []
         travel_minutes = 0
         unverified_segments = 0
 
         for node in nodes:
-            loc, reason = resolve_geo(node["name"], node["city"])
+            if node.get("loc"):
+                loc, reason, resolved_source = node["loc"], None, "coord"
+            else:
+                loc, reason, resolved_source = resolve_geo(node["name"], node["city"])
             node["location"] = loc
             node["geo_error"] = reason
+            node["resolved_source"] = resolved_source
 
         for idx in range(len(nodes) - 1):
             origin = nodes[idx]
@@ -544,12 +648,19 @@ def review_trip(trip, *, geocode_fn=None, route_fn=None) -> dict:
             distance_m = route_result.get("distance_m")
             if isinstance(distance_m, bool) or not isinstance(distance_m, (int, float)):
                 distance_m = None
+            resolved = {origin.get("resolved_source"), dest.get("resolved_source")}
+            if "coord" in resolved:
+                verified_source = "coord"
+            elif "amap_poi" in resolved:
+                verified_source = "amap_poi"
+            else:
+                verified_source = "amap"
             base_segment.update({
                 "mode": mode,
                 "distance_m": int(distance_m) if distance_m is not None else None,
                 "duration_s": int(duration_s),
                 "minutes": minutes,
-                "source": "amap",
+                "source": verified_source,
                 "reason": None,
             })
             segments.append(base_segment)

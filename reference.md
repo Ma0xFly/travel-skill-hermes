@@ -380,14 +380,18 @@ stdout 输出一行 JSON 摘要（`status` / `exit` / `days` / `warnings` / `err
 | `date` | 是 | `YYYY-MM-DD` |
 | `city` | 是 | 当天城市；节点 `city` 缺省继承 |
 | `window` | 是 | `["HH:MM","HH:MM"]`，起点必须早于终点 |
-| `start` | 否 | 字符串或 `{"name","city?"}`；缺任一端当天 `incomplete`（「首末段未纳入」） |
-| `end` | 否 | 字符串或 `{"name","city?","mode?"}`（`mode` 为末段方式）；缺任一端当天 `incomplete`（「首末段未纳入」） |
-| `stops` | 是 | `[{"name","city?","visit_minutes","basis","mode?"}]`；`basis` 必填非空；列表为空判 `fail` |
+| `start` | 否 | 字符串或 `{"name","city?","loc?"}`；缺任一端当天 `incomplete`（「首末段未纳入」） |
+| `end` | 否 | 字符串或 `{"name","city?","mode?","loc?"}`（`mode` 为末段方式）；缺任一端当天 `incomplete`（「首末段未纳入」） |
+| `stops` | 是 | `[{"name","city?","visit_minutes","basis","mode?","loc?"}]`；`basis` 必填非空；列表为空判 `fail` |
 | `fixed` | 否 | `[{"label","start","end"}]`；须落在 `window` 内且互不重叠，时长从 `available` 扣除 |
 | `meal_rest_minutes` | 否 | ≥0 整数，默认 0 |
 | `buffer_minutes` | 否 | ≥0 整数，默认 0 |
 
+- `start`/`end`/`stops` 的 `name` 必须写具体地点（如「上海虹桥站」「全季酒店(虹桥店)」），禁止只写「酒店」「车站」等泛称；已知坐标可直接写 `loc`（`"lng,lat"`，正则 `^-?\d+(\.\d+)?,-?\d+(\.\d+)?$`）。**`loc` 只收 GCJ-02（高德/国内地图坐标），不要填 GPS/WGS-84 原始经纬度，会偏几百米**；`name` 仍必填，`city` 可省略；有 `loc` 不调 geocode，分段来源标 `coord`。
+- 泛称检测：节点名去掉全部空白（含全角空格）后整串精确匹配 `^(酒店|宾馆|民宿|客栈|住处|车站|火车站|机场|码头)(附近|周边)?$`（禁止子串判断，「如家酒店」「全季酒店」「虹桥火车站」不算泛称）。命中且无 `loc` → warning「疑似泛称名称，请改具体店名/站名或补 loc」，且禁止 POI 回退。
+- 非泛称节点 geocode 失败时回退 `amap_client.search_poi(name, city)`：仅当 top1 名称包含查询词（查询词 ≥2 字）或查询词包含 top1 名称才采信坐标，来源标 `amap_poi`；否则仍 `unverified`。
 - `stops[].mode` 表示「到达该 stop 的那一段」的交通方式；`end.mode` 表示末段；可选 `walking|transit|driving`，缺省按两节点直线距离 `<1500m → walking`，否则 `transit`（直线距离只用于选方式，绝不当用时）。
+- 分段来源 `source`：`amap`（geocode + route 实算）、`amap_poi`（geocode 失败后 POI 回退命中）、`coord`（该段至少一端用 `loc` 直填）、`unverified`（未验证，原因见报告）。
 - `transit` 使用**起点**节点的 `city`；缺 city 或缺坐标 / route 失败 → 该段 `unverified`，禁止用直线距离估分钟数。
 
 #### 状态与退出码
@@ -396,7 +400,7 @@ stdout 输出一行 JSON 摘要（`status` / `exit` / `days` / `warnings` / `err
 |---|---|---|
 | `pass` | 0 | 完整（有 `start`/`end`）、无超时、无未验证；或未验证段 `slack ≥ 30` 告警放行（`pass_with_warnings`） |
 | `fail` | 1 | 时间账超出 / 未验证段 `slack < 30` / 日期覆盖漏日 / 某天无 `stops` |
-| `error` | 2 | JSON 解析失败或 schema 非法（未知键、时间格式、window 倒置、fixed 越界重叠、`basis` 或 `spatial_notes` 为空等） |
+| `error` | 2 | JSON 解析失败或 schema 非法（未知键、时间格式、window 倒置、fixed 越界重叠、`loc` 非 `"lng,lat"`、`basis` 或 `spatial_notes` 为空等） |
 | `incomplete` | 3 | 其余通过，但某天缺 `start` 或 `end`（首末段未纳入） |
 
 口径：`available = window − Σfixed`，`total = travel + visit + meal_rest + buffer`，`slack = available − total`。
