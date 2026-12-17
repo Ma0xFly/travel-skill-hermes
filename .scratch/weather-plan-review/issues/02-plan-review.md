@@ -2,7 +2,7 @@
 
 **Blocked by:** 01（两者共用 SKILL.md / README-HERMES.md，必须等 01 验收合并后再开工）
 
-**Status:** needs-triage（等 01 验收合并后由统筹者改 ready-for-agent 再派）
+**Status:** ready-for-agent
 
 **文件集（只许动这些）:** `tools/plan_review.py`（新建）、`tests/test_plan_review.py`（新建）、`tests/fixtures/plan_review/{pass,timeout,missing_day}.json`（新建）、`SKILL.md`、`reference.md`、`README-HERMES.md`
 

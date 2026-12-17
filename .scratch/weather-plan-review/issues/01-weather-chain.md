@@ -2,7 +2,9 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
+
+> 2026-12-18 验收通过（ticket/01-weather-chain @ 40faee3 → main fast-forward）。主控重跑（真实接口）：ACC1 上海短窗 qweather 3 天 + current + attribution；ACC2 7 天 open-meteo 7 条；ACC3 今天+10/2 天 open-meteo 且 days[0]=start；ACC4 `QWEATHER_KEY=` 降级 open-meteo + warnings「和风不可用」；ACC5 Kyoto 清缓存后走 open-meteo geocoding（cache provider=open-meteo）；ACC6 helper 7 天 forecast 含 attribution/truncated/warnings/travel_advice；ACC7 旧名（weather_client / WEATHER_BASE_URL / 独立词 WEATHER_KEY，排除任务书/工单原文）在 *.py/*.md 零命中、weather_client.py 已删；ACC8 .cache/weather_geo.json 存在且被 .gitignore 忽略；ACC9 py_compile OK。窗口边界：今天+2/days=1 走和风、今天+2/days=2 与 days=4 走 Open-Meteo、坏 start_date 报 YYYY-MM-DD、早于今天截断+warning。diff 仅 ticket 文件集 11 个文件。主控补丁 40faee3：Open-Meteo 最远可报日按 `min(本地今天, UTC 当天)+15` 截断（UTC+8 凌晨本地日期超前 UTC 一天，原本地 today+15 会被 API 400；修后 today+13/days=5 真实截断到 2027-01-01 成功）。
 
 **文件集（只许动这些）:** `tools/sources_registry.py`、`scripts/helper.py`、`tools/weather_client.py`（删除）、`tools/config.py`、`tools/tool_types.py`、`.gitignore`、`reference.md`、`README.md`、`README-HERMES.md`、`INSTALL.md`、`SKILL.md`
 
