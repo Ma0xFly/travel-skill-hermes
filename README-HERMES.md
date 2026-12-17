@@ -40,6 +40,8 @@ python3 ~/.hermes/skills/travelmapify/scripts/generate_leaflet_map.py geo.json t
 
 ## 信源注册表（sources_registry.py，双链设计）
 
+> 本节是四链信源（web/平台/POI/天气）的**唯一权威说明**；MEMORY 里只留一行指针，细节看这里。
+
 - **web_search 链**（快速事实：开放时间/门票/政策）：**Exa(30) → Tavily(20)**；秒级响应
   - 主题型逐日信源（不进 ENGINES，由 SKILL.md 硬规则按需调用）：**Magic Tips 客流月历**——迪士尼逐日客流+降水预测，URL 模式 `magic-tips.app/zh/renliu-rili/shanghai-disney-resort/{年}/{月}`，页面内嵌全月 JSON（date/percentage/weather_precip_sum），curl 直取无需 key；近 30 天平均误差 ±10。教训（2026-09-21）：单日客流禁止按「假期=高峰」外推，中秋末日 9/27 实为窗口内最低（33%）
 - **travel_notes 链**（深度攻略：真人体验/踩坑/路线）：**小红书(35) → B站(32) → 抖音(28)**
@@ -50,12 +52,22 @@ python3 ~/.hermes/skills/travelmapify/scripts/generate_leaflet_map.py geo.json t
 - **poi_detail 链**（结构化事实）：**高德 POI(28)** ✅ 实测：`灵隐寺 | 法云弄1号 · 国家级景点`
 - **weather 链**（行前天气检查）：**和风天气(15)** ✅ 实测：实况+3天预报；⚠️ Console V4 需专属 API Host（`QWEATHER_API_HOST`）
 
-### 平台注册/控制台链接汇总
+## 行前票务时间线（tools/booking_timeline.py，2026-10-12 新增）
+
+- 痛点驱动：多日行程常因「没抢到第二天门票」报废；国内热门景点多为提前 N 天 X 点放票制
+- 流程：行程 POI 名单（含 visit_date）→ 逐景点查放票规则（web_search 链）→ 算抢票时刻 → 产出 `.md` 行动表 + `.ics` 日历（放票前 30 分钟提醒，可导入手机）
+- 提取纪律：时刻只在「放票/开售」关键词紧邻处采信；找不到时刻只给日期不编造
+- 实测样本：故宫 → 提前 7 天 20:00（小程序）；颐和园 → 提前 7 天 21:00；国博 → 提前 7 天（时刻待确认）
+- 故障排查：Exa 免费 MCP 额度用尽时工具会显式报错（提示建自有 key），不会静默出空表
+
+## 平台注册/控制台链接汇总
 
 | 平台 | 链接 | 免费额度 | 备注 |
 |---|---|---|---|
 | 高德开放平台 | https://console.amap.com/dev/key/app | 个人认证足够 | 本场景需「Web服务」类型 key；JS 地图另建「Web端(JS API)」key |
 | 和风天气 | https://console.qweather.com | 个人认证 5万次/月 | V4 控制台：设置→API Host 复制专属域名；devapi.qweather.com 对新账号已关闭 |
+| Exa（web_search 主力） | https://dashboard.exa.ai/api-keys | 免费额度 | ⚠️ 2026-10-12 免费 MCP 额度耗尽；建自有 key 后更新 mcporter 的 Exa MCP URL |
+| Tavily（备选） | https://app.tavily.com | 免费 1000 次/月 | ⚠️ 2026-10-12 现 key 401 失效，需登录重新生成 |
 | 抖音开放平台 | https://open.douyin.com | — | 关键词搜索不向个人开放；数据获取走 MediaCrawler（~/Projects/MediaCrawler） |
 | MediaCrawler | https://github.com/NanmiCoder/MediaCrawler | 开源免费 | Playwright+扫码登录；抖音/小红书/快手/B站/微博/知乎六平台 |
 - **已评估不接**（注释留档防重复踩坑）：DDG（中文查询为空，2026-09-21 下线）、SearXNG（公共实例禁 JSON）、马蜂窝/大众点评（强风控无现成工具）、12306（无稳定公开 API）

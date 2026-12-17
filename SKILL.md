@@ -13,6 +13,10 @@ read-when: >
 
 # Travel Skill — 轻量规则版 MVP
 
+## 产出落盘（Hermes 本机约定）
+
+行程/地图/票务表等交付物一律写到 `~/文档/日常生活/旅游/`；每次新行程建子目录 `旅游/<目的地>-<日期>/`（README 文件清单 + 计划.md + 地图.html + 票务行动表），不要只留在 /tmp 或聊天里。
+
 ## 一、Skill 定位
 
 这是一个面向城市旅游场景的推荐 Skill，目标不是简单罗列景点，而是根据用户条件给出更适合执行的建议。
@@ -28,6 +32,23 @@ read-when: >
 - 按人流偏好区分推荐结果
 - 把景点和美食联动起来
 - 用场景化方式输出，而不是只给列表
+
+---
+
+## 数据获取契约（agent-reach 统一入口）
+
+平台信源（小红书 / B站）一律走 `agent-reach`，不要自己拼请求、不要直连第三方脚本：
+
+| 需要 | 命令 | 取结果 |
+|---|---|---|
+| 小红书笔记 | `agent-reach xiaohongshu search "<关键词>" --limit N` | `items[].title/url` + `raw.likes/collects/comments/nickname` |
+| 小红书正文 | `agent-reach xiaohongshu read "<带 xsec_token 的 URL>"` | `items[0].text` |
+| B站视频 | `agent-reach bilibili search "<关键词>" --limit N` | `items[].raw.play/duration/author` |
+| B站字幕全文 | `agent-reach bilibili subtitle <BV号> [--part N] [--language ai-zh]` | `items[0].text`（带时间轴） |
+
+- 输出是 JSON 信封：`ok` / `backend` / `items` / `error.code`。`NEED_LOGIN`、`PLATFORM_BLOCKED`、`RATE_LIMITED`、`NOT_FOUND`、`BAD_INPUT` 是终态，别重试；`UPSTREAM_BROKEN`、`TIMEOUT`、`NEED_SETUP` 会自动换下一条腿。
+- 小红书 35s 风控节流在 CLI 里，**不要并发、不要循环连打**（单任务 ≤10 次请求）。
+- 代码侧入口：`tools/sources_registry.py` 的 `_call_xiaohongshu` / `_call_bilibili` / `bilibili_subtitle_text`；不要在别处再写一份。
 
 ---
 
@@ -215,6 +236,34 @@ read-when: >
 - **禁止**用「假期=高峰」「周末=人多」「末日返程人少」等周期性经验**外推**某个具体日期的客流——周期规律只能用来解释信源数据，不能替代它。反例教训：2026 中秋末日 9/27 实为假期内最低谷（33%，低于平日 9/29 的 50%），按周期经验外推会得出相反结论
 - 拿不到逐日数据时，必须明说「该日期无逐日信源，以下为整段区间口径」，不得伪装成单日结论
 
+### 行前票务时间线（购票前置，硬规则，2026-10-12 增补）
+
+**背景**：国内热门景点（故宫/国博/陕历博/莫高窟等）实行「提前 N 天 X 点放票 + 实名预约」，不提前排清抢票时间点，行程第二天就可能因无票报废。用户明确痛点：**经常因为没买到票而放弃第二天计划**。
+
+- 产出**多日行程**（≥2 天）或涉及**预约制景点**时，**必须**先跑票务时间线再定稿行程：
+  ```bash
+  python3 tools/booking_timeline.py trip.json -o booking_out
+  # trip.json: {"title": "...", "items": [{"name": "故宫博物院", "city": "北京", "visit_date": "2026-10-03"}]}
+  ```
+- 产出物：购票行动表（.md）+ 日历提醒（.ics，放票前 30 分钟响铃）——**两样都要交付给用户**（.ics 用 MEDIA: 发送，可导入手机日历）
+- **票务可行性同等重要**：若某景点的票极难抢（如节假日故宫），在行程中标注「备选方案」（如替换景山/太庙），不要给用户一个买不到票的计划
+- 表格每行必须带来源链接；规则为启发式提取，未识别到时刻时只给日期（不得编造时刻），并提示「以来源页面为准」
+- 不支持预约/免费景点（识别到「无需预约」）归入「无需预约」区，不占行动表
+
+### 每日时间账（多日行程硬规则）
+
+- 多日行程（≥2 天）定稿前必须做每日时间账：`available = window − fixed`，`total = travel + visit + meal_rest + buffer`，`slack = available − total`。超时只能改行程（拆天/删点/调 window/补缓冲），**禁止改大 available 或压游览时长凑通过**。
+- `travel` 必须用高德 `amap_client.plan_route` 实算，不能用直线距离或经验常数。节点链是 `[start] + stops + [end]`：酒店→首站、末站→车站/酒店这两段经常最长；缺任一端只能标 `incomplete`，不得宣称「时间账通过」。
+- 跨城 stop 必须带 `city`，否则 geocode 会串到同名 POI；高德 transit 必须传起点城市，缺 city 的段标 `unverified`。
+- `unverified` 段不许用直线距离顶分钟数：当天剩余余量 ≥30 分钟可告警放行，<30 分钟判失败。
+- 字段 schema、状态与退出码见 `references/trip-quality-gates.md`；脚本入口 `tools/plan_review.py`（若脚本尚未落地，按该文件口径手工核算并在交付物中标注）。
+
+### 天气信源按日期跨度选择（硬规则）
+
+- 先确定 `start_date` 和 `days` 再选信源：`days > 3` 或出发日在 3 天以后，**必须**走 Open-Meteo（免费无 key、逐日最长 16 天、CC BY 4.0），不能拿和风 3 天预报冒充多日预报。
+- 和风 `/v7/weather/3d` 只覆盖今天起 3 天；「非空即停」的信源链不能把 3 天结果放在多日请求前面，否则会静默截断。
+- 逐日字段统一为 `date / label / low / high / precip_prob / wind / source`，并带 `attribution`；超出预报窗口必须显式截断并在 warnings 里说明。
+
 ---
 
 ## 十、文件导航
@@ -222,3 +271,7 @@ read-when: >
 - `reference.md`：查看字段定义、推荐规则、人流等级和数据模板
 - `examples.md`：查看典型问法与标准回答风格
 - `scripts/helper.py`：辅助解析输入和生成推荐骨架的轻量脚本
+- `tools/booking_timeline.py`：**行前票务时间线**——查放票规则、算抢票时刻、生成 .ics 日历提醒
+- `tools/sources_registry.py`：信源注册表（web_search / travel_notes / poi_detail / weather 四链）
+- `references/trip-quality-gates.md`：每日时间账字段表、判定状态与高德实算口径
+- `README-HERMES.md`：Hermes 本地适配总账（改动清单、各信源实测结论、坑位速查）

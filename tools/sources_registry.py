@@ -22,6 +22,25 @@ UA = {"User-Agent": "travel-skill/1.1 (sources-registry)"}
 _EXA_PROXY = "http://127.0.0.1:7897"  # Clash Verge 混合端口；无代理环境自动跳过 exa
 
 
+def _load_env_fallback() -> None:
+    """Hermes 终端子进程不继承 .env 的 key；registry 自行兜底加载（不覆盖已有值）。"""
+    env_path = os.path.expanduser("~/.hermes/.env")
+    if not os.path.exists(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, _, v = line.partition("=")
+                    os.environ.setdefault(k.strip(), v.strip())
+    except OSError:
+        pass
+
+
+_load_env_fallback()
+
+
 def _http_get_json(url: str, timeout: int = REQUEST_TIMEOUT, proxy: str | None = None) -> dict:
     req = urllib.request.Request(url, headers=UA)
     if proxy:
@@ -35,17 +54,29 @@ def _http_get_json(url: str, timeout: int = REQUEST_TIMEOUT, proxy: str | None =
 
 # ---------------------------------------------------------------- Exa
 def _call_exa(query: str, limit: int) -> list[dict]:
-    """mcporter call exa.web_search_exa —— 返回带正文高亮的网页结果"""
+    """mcporter call exa.web_search_exa —— 返回带正文高亮的网页结果（失败重试一次）"""
     import subprocess
+    import time
 
     env = dict(os.environ)
     env.setdefault("https_proxy", _EXA_PROXY)
     env.setdefault("http_proxy", _EXA_PROXY)
     cmd = ["mcporter", "call", "exa.web_search_exa", f"query={query}", f"numResults={limit}"]
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env)
-    if out.returncode != 0 or not out.stdout.strip():
-        raise RuntimeError(f"exa exit={out.returncode}: {out.stderr[:200]}")
-    return _parse_exa_stdout(out.stdout)
+    last_err = None
+    for attempt in range(2):
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=40, env=env)
+        if out.returncode == 0 and out.stdout.strip():
+            if "rate limit" in out.stdout.lower() or "hit Exa's" in out.stdout:
+                raise RuntimeError("exa 免费 MCP 额度已耗尽：创建自有 key https://dashboard.exa.ai/api-keys 后更新 mcporter 配置")
+            items = _parse_exa_stdout(out.stdout)
+            if items:
+                return items
+            last_err = "exa 返回无结果"
+        else:
+            last_err = f"exa exit={out.returncode}: {out.stderr[:160]}"
+        if attempt == 0:
+            time.sleep(3)
+    raise RuntimeError(last_err or "exa empty")
 
 
 def _parse_exa_stdout(text: str) -> list[dict]:
@@ -110,82 +141,101 @@ def _call_duckduckgo(query: str, limit: int) -> list[dict]:
     return items
 
 
+# ---------------------------------------------------------------- agent-reach 统一入口
+AGENT_REACH_BIN = os.environ.get("AGENT_REACH_BIN", "agent-reach")
+
+
+def _reach(channel: str, action: str, *args: str, timeout: int = 90) -> dict:
+    """跑一条 agent-reach 命令，返回 JSON 信封；失败抛 RuntimeError。
+
+    平台适配层全部收在 agent-reach 里：35s 风控节流、后端降级链、登录态、
+    错误码都在那边，本文件不再自己拼请求。
+    """
+    cmd = [AGENT_REACH_BIN, channel, action, *args]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        raise RuntimeError(
+            "agent-reach 未安装。在 ~/Projects/Agent-Reach 按 README 建好环境并链到 PATH"
+        ) from None
+    try:
+        payload = json.loads(out.stdout)
+    except ValueError:
+        raise RuntimeError(
+            f"agent-reach {channel} {action} 非 JSON 输出：{(out.stdout or out.stderr)[:200]}"
+        ) from None
+    if not payload.get("ok"):
+        err = payload.get("error") or {}
+        raise RuntimeError(
+            f"{channel} {action} {err.get('code')}: {(err.get('message') or '')[:160]}"
+        )
+    return payload
+
+
 # ---------------------------------------------------------------- 小红书
-_XHS_API = os.path.expanduser("~/Projects/Spider_XHS/xhs_api.py")
-_XHS_VENV_PY = os.path.expanduser("~/Projects/Spider_XHS/.venv/bin/python")
-
-
 def _call_xiaohongshu(query: str, limit: int) -> list[dict]:
-    """Spider_XHS 封装：真实笔记 + 点赞/收藏/评论（热度=质量信号）。
+    """小红书笔记：真实点赞/收藏/评论（热度=质量信号）。
 
-    ⚠️ 上游有 35s 风控节流（~/.cache/xhs_api.lock 跨进程锁），每次 query
-    只发一次请求，禁止在循环里高频调用。
+    ⚠️ agent-reach 内置 35s 跨进程节流锁，每次 query 只发一次请求，禁止在循环里高频调用。
     """
-    if not (os.path.exists(_XHS_API) and os.path.exists(_XHS_VENV_PY)):
-        raise RuntimeError("Spider_XHS 不在 ~/Projects/Spider_XHS")
-    out = subprocess.run(
-        [_XHS_VENV_PY, _XHS_API, "search", query, str(limit)],
-        capture_output=True, text=True, timeout=90,
-    )
-    if out.returncode != 0:
-        raise RuntimeError(f"xhs exit={out.returncode}: {out.stderr[:200]}")
-    data = json.loads(out.stdout)
-    if not data.get("success"):
-        raise RuntimeError(f"xhs: {data.get('msg', 'unknown')}")
+    payload = _reach("xiaohongshu", "search", query, "--limit", str(limit), timeout=150)
     items = []
-    for n in (data.get("notes") or [])[:limit]:
-        stat = (f"❤{n.get('likes', '?')} ⭐{n.get('collects', '?')} "
-                f"💬{n.get('comments', '?')} · @{n.get('nickname', '')}")
-        items.append({"title": n.get("title") or "小红书笔记",
-                      "url": n.get("url", ""), "snippet": stat})
-    return items
-
-
-# ---------------------------------------------------------------- B站
-BILI_BIN = os.environ.get("BILI_BIN", "/home/myx/.hermes/hermes-agent/venv/bin/bili")
-
-
-def _call_bilibili(query: str, limit: int) -> list[dict]:
-    """bili-cli 视频搜索：播放量=热度信号，时长=深度信号。
-
-    深度内容续接：bilibili_subtitle_text(bvid) 可把攻略视频字幕转全文。
-    """
-    if not os.path.exists(BILI_BIN):
-        raise RuntimeError("bili-cli 未找到（可设 BILI_BIN 环境变量）")
-    out = subprocess.run(
-        [BILI_BIN, "search", query, "--type", "video", "-n", str(limit), "--json"],
-        capture_output=True, text=True, timeout=30,
-    )
-    if out.returncode != 0:
-        raise RuntimeError(f"bili exit={out.returncode}: {out.stderr[:200]}")
-    data = json.loads(out.stdout)
-    items = []
-    for v in (data.get("data") or [])[:limit]:
+    for it in (payload.get("items") or [])[:limit]:
+        raw = it.get("raw") or {}
+        stat = (
+            f"❤{raw.get('likes', '?')} ⭐{raw.get('collects', '?')} "
+            f"💬{raw.get('comments', '?')} · @{raw.get('nickname') or it.get('author') or ''}"
+        )
         items.append({
-            "title": v.get("title") or "B站视频",
-            "url": f"https://www.bilibili.com/video/{v.get('bvid', '')}",
-            "snippet": f"▶{v.get('play', '?')} · {v.get('duration', '?')} · UP:{v.get('author', '')}",
+            "title": it.get("title") or "小红书笔记",
+            "url": it.get("url") or raw.get("url", ""),
+            "snippet": stat,
         })
     return items
 
 
-def bilibili_subtitle_text(bvid: str) -> str:
-    """拉取 B 站视频字幕全文（~/.local/bin/bilibili_subtitle.py，内含 cookies）。
+# ---------------------------------------------------------------- B站
+def _call_bilibili(query: str, limit: int) -> list[dict]:
+    """B站视频搜索：播放量=热度信号，时长=深度信号。
 
-    直连不走代理（脚本要求 HTTP_PROXY/HTTPS_PROXY 置空）；用 hermes venv
-    python（依赖 requests）。失败抛异常，调用方自行降级到普通搜索。
+    深度内容续接：bilibili_subtitle_text(bvid) 可把攻略视频字幕转全文。
     """
-    script = os.path.expanduser("~/.local/bin/bilibili_subtitle.py")
-    venv_py = "/home/myx/.hermes/hermes-agent/venv/bin/python"
-    if not (os.path.exists(script) and os.path.exists(venv_py)):
-        raise RuntimeError("字幕脚本或 hermes venv python 不存在")
-    env = {k: v for k, v in os.environ.items()
-           if k.lower() not in ("http_proxy", "https_proxy")}
-    out = subprocess.run([venv_py, script, bvid],
-                         capture_output=True, text=True, timeout=120, env=env)
-    if out.returncode != 0:
-        raise RuntimeError(f"subtitle exit={out.returncode}: {out.stderr[:200]}")
-    return out.stdout
+    payload = _reach("bilibili", "search", query, "--limit", str(limit), timeout=60)
+    items = []
+    for it in (payload.get("items") or [])[:limit]:
+        raw = it.get("raw") or {}
+        items.append({
+            "title": it.get("title") or "B站视频",
+            "url": it.get("url") or f"https://www.bilibili.com/video/{raw.get('bvid', '')}",
+            "snippet": (
+                f"▶{raw.get('play', '?')} · {raw.get('duration', '?')} "
+                f"· UP:{raw.get('author') or it.get('author') or ''}"
+            ),
+        })
+    return items
+
+
+def bilibili_subtitle_text(bvid: str, part: int = 1, language: str = "ai-zh") -> str:
+    """拉取 B 站视频字幕全文（agent-reach bilibili subtitle，默认带 [HH:MM:SS] 时间轴）。
+
+    先试请求的语言，再退一步试 zh-Hans（B站人工字幕常见语种），都不行就抛异常，
+    调用方自行降级到普通搜索。
+    """
+    last_error: RuntimeError | None = None
+    for lang in dict.fromkeys([language, "zh-Hans"]):
+        try:
+            payload = _reach(
+                "bilibili", "subtitle", bvid,
+                "--part", str(part), "--language", lang, timeout=180,
+            )
+        except RuntimeError as exc:
+            last_error = exc
+            continue
+        text = ((payload.get("items") or [{}])[0].get("text") or "").strip()
+        if text:
+            return text
+        last_error = RuntimeError(f"字幕为空（{lang}）")
+    raise last_error or RuntimeError("字幕为空")
 
 
 # ---------------------------------------------------------------- 高德 POI
