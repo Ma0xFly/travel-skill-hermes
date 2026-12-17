@@ -2,7 +2,9 @@
 
 **Blocked by:** 01（两者共用 SKILL.md / README-HERMES.md，必须等 01 验收合并后再开工）
 
-**Status:** ready-for-agent
+**Status:** done
+
+> 2026-12-18 验收通过（ticket/02-plan-review @ 415ff42 → main fast-forward）。主控重跑：py_compile COMPILE_OK；`python3 tests/test_plan_review.py -v` 11 tests OK（exit 0）；真实高德 CLI 冒烟 pass.json exit 0（status pass, travel 110, slack 130, 1 段 unverified 告警放行——「酒店」geocode 无结果，「上博→豫园/豫园→上海站」amap 实算）；timeout.json CLI exit 1（时间账超出 190 分钟 + 未验证 <30）；missing_day.json CLI exit 1（「日期未覆盖：2026-10-04」）；坏 JSON exit 2。额外核对：自填 available_minutes → 未知键 error；end.mode 覆盖末段生效；重复日期 error；某天无 stops → fail；items 缺失 / days 多一天允许。diff 仅文件集 8 个文件（tools/plan_review.py、tests/test_plan_review.py、3 个 fixture；SKILL.md / reference.md / README-HERMES.md），未动 tools/booking_timeline.py。
 
 **文件集（只许动这些）:** `tools/plan_review.py`（新建）、`tests/test_plan_review.py`（新建）、`tests/fixtures/plan_review/{pass,timeout,missing_day}.json`（新建）、`SKILL.md`、`reference.md`、`README-HERMES.md`
 
