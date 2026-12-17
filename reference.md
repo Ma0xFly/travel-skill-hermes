@@ -303,6 +303,7 @@ tools/
 ├── config.py
 ├── tool_types.py
 ├── amap_client.py
+├── plan_review.py
 ├── web_search.py
 ├── snapshot_store.py
 └── version_manager.py
@@ -352,6 +353,53 @@ tools/
 - 管理版本元数据
 - 列出历史版本
 - 回滚到指定版本
+
+### 8.6 `plan_review.py`
+
+多日行程交付前的每日时间账校验 CLI：
+
+```bash
+python3 tools/plan_review.py trip.json -o plan_review_out
+```
+
+stdout 输出一行 JSON 摘要（`status` / `exit` / `days` / `warnings` / `errors`）；`-o` 写出 `<prefix>.md`（结论 + 逐日时间账表 + 分段明细表 + 告警/错误）。`travel` 用高德 `amap_client.plan_route` 实算，直线距离只用于缺省选方式（`<1500m` 步行，否则公交）。
+
+#### 输入字段（`trip.json`）
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `title` | 否 | 行程标题 |
+| `items` | 否 | `[{"name","city","visit_date"}]`；`visit_date` 必须被 `days[].date` 覆盖；同时供 `booking_timeline.py` 使用 |
+| `spatial_notes` | 是 | 非空：解释同区域为何拆天 / 为何折返 |
+| `days` | 是 | 非空数组，`date` 不可重复；每项字段见下表 |
+
+`days[]` 字段：
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `date` | 是 | `YYYY-MM-DD` |
+| `city` | 是 | 当天城市；节点 `city` 缺省继承 |
+| `window` | 是 | `["HH:MM","HH:MM"]`，起点必须早于终点 |
+| `start` | 否 | 字符串或 `{"name","city?"}`；缺任一端当天 `incomplete`（「首末段未纳入」） |
+| `end` | 否 | 字符串或 `{"name","city?","mode?"}`（`mode` 为末段方式）；缺任一端当天 `incomplete`（「首末段未纳入」） |
+| `stops` | 是 | `[{"name","city?","visit_minutes","basis","mode?"}]`；`basis` 必填非空；列表为空判 `fail` |
+| `fixed` | 否 | `[{"label","start","end"}]`；须落在 `window` 内且互不重叠，时长从 `available` 扣除 |
+| `meal_rest_minutes` | 否 | ≥0 整数，默认 0 |
+| `buffer_minutes` | 否 | ≥0 整数，默认 0 |
+
+- `stops[].mode` 表示「到达该 stop 的那一段」的交通方式；`end.mode` 表示末段；可选 `walking|transit|driving`，缺省按两节点直线距离 `<1500m → walking`，否则 `transit`（直线距离只用于选方式，绝不当用时）。
+- `transit` 使用**起点**节点的 `city`；缺 city 或缺坐标 / route 失败 → 该段 `unverified`，禁止用直线距离估分钟数。
+
+#### 状态与退出码
+
+| status | exit | 条件 |
+|---|---|---|
+| `pass` | 0 | 完整（有 `start`/`end`）、无超时、无未验证；或未验证段 `slack ≥ 30` 告警放行（`pass_with_warnings`） |
+| `fail` | 1 | 时间账超出 / 未验证段 `slack < 30` / 日期覆盖漏日 / 某天无 `stops` |
+| `error` | 2 | JSON 解析失败或 schema 非法（未知键、时间格式、window 倒置、fixed 越界重叠、`basis` 或 `spatial_notes` 为空等） |
+| `incomplete` | 3 | 其余通过，但某天缺 `start` 或 `end`（首末段未纳入） |
+
+口径：`available = window − Σfixed`，`total = travel + visit + meal_rest + buffer`，`slack = available − total`。
 
 ---
 

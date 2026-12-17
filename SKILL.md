@@ -250,13 +250,34 @@ read-when: >
 - 表格每行必须带来源链接；规则为启发式提取，未识别到时刻时只给日期（不得编造时刻），并提示「以来源页面为准」
 - 不支持预约/免费景点（识别到「无需预约」）归入「无需预约」区，不占行动表
 
-### 每日时间账（多日行程硬规则）
+### 每日时间账（多日行程硬规则，2026-12-18 增补）
 
-- 多日行程（≥2 天）定稿前必须做每日时间账：`available = window − fixed`，`total = travel + visit + meal_rest + buffer`，`slack = available − total`。超时只能改行程（拆天/删点/调 window/补缓冲），**禁止改大 available 或压游览时长凑通过**。
-- `travel` 必须用高德 `amap_client.plan_route` 实算，不能用直线距离或经验常数。节点链是 `[start] + stops + [end]`：酒店→首站、末站→车站/酒店这两段经常最长；缺任一端只能标 `incomplete`，不得宣称「时间账通过」。
-- 跨城 stop 必须带 `city`，否则 geocode 会串到同名 POI；高德 transit 必须传起点城市，缺 city 的段标 `unverified`。
-- `unverified` 段不许用直线距离顶分钟数：当天剩余余量 ≥30 分钟可告警放行，<30 分钟判失败。
-- 字段 schema、状态与退出码见 `references/trip-quality-gates.md`；脚本入口 `tools/plan_review.py`（若脚本尚未落地，按该文件口径手工核算并在交付物中标注）。
+- 产出**多日行程（≥2 天）**定稿前**必须**先跑时间账校验：
+  ```bash
+  python3 tools/plan_review.py trip.json -o plan_review_out
+  # trip.json 的 items 同时供 booking_timeline.py 使用
+  ```
+- `status` 为 `pass` 才可当完整通过交付；`incomplete`（缺 `start`/`end`）必须在交付物里写明「首末段未纳入」或补齐 `start`/`end` 重跑；`fail` 必须改行程（拆天/删点/调 window/补缓冲），**不得只改数字凑通过**。
+- 口径：`available = window − fixed`，`total = travel + visit + meal_rest + buffer`，`slack = available − total`。`travel` 必须用高德 `amap_client.plan_route` 实算，不能用直线距离或经验常数；直线距离只用于缺省选方式（`<1500m` 步行，否则公交）。超时只能改行程，禁止改大 available 或压游览时长。
+- 节点链 `[start] + stops + [end]`：酒店→首站、末站→车站/酒店常最长；缺任一端只能标 `incomplete`，不得宣称「时间账通过」。跨城 stop 必须带 `city`，否则 geocode 会串到同名 POI；高德 transit 必须传**起点**城市，缺 city 的段标 `unverified`。
+- `unverified` 段不许用直线距离顶分钟数：当天剩余余量 ≥30 分钟可告警放行（`pass_with_warnings`），<30 分钟判失败。
+- `trip.json` 格式示例（含 `days` 字段）：
+  ```json
+  {
+    "title": "上海一日",
+    "items": [{"name": "上海博物馆", "city": "上海", "visit_date": "2026-10-03"}],
+    "spatial_notes": "同属黄浦片区，步行衔接，无折返。",
+    "days": [{
+      "date": "2026-10-03", "city": "上海", "window": ["09:00", "20:00"],
+      "start": {"name": "酒店"}, "end": {"name": "上海站"},
+      "stops": [
+        {"name": "上海博物馆", "visit_minutes": 180, "basis": "官网建议 2-3 小时"}
+      ],
+      "meal_rest_minutes": 90, "buffer_minutes": 30
+    }]
+  }
+  ```
+  `items` 同时供 `booking_timeline.py` 使用；字段表、状态与退出码见 `reference.md` §8.6 与 `references/trip-quality-gates.md`。
 
 ### 天气信源按日期跨度选择（硬规则）
 
@@ -272,6 +293,7 @@ read-when: >
 - `examples.md`：查看典型问法与标准回答风格
 - `scripts/helper.py`：辅助解析输入和生成推荐骨架的轻量脚本
 - `tools/booking_timeline.py`：**行前票务时间线**——查放票规则、算抢票时刻、生成 .ics 日历提醒
+- `tools/plan_review.py`：**行程时间账校验**——高德实算每段交通，校验每日时间账与日期覆盖，输出逐日时间账报告（多日行程定稿前硬闸门）
 - `tools/sources_registry.py`：信源注册表（web_search / travel_notes / poi_detail 三链）+ 天气查询入口 `get_weather(city, start_date, days)`，helper 天气请求即调它
 - `references/trip-quality-gates.md`：每日时间账字段表、判定状态与高德实算口径
 - `README-HERMES.md`：Hermes 本地适配总账（改动清单、各信源实测结论、坑位速查）

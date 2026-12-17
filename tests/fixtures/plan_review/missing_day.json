@@ -1,0 +1,17 @@
+{
+  "title": "上海两日-漏日样例",
+  "items": [
+    {"name": "上海博物馆", "city": "上海", "visit_date": "2026-10-03"},
+    {"name": "豫园老街", "city": "上海", "visit_date": "2026-10-04"}
+  ],
+  "spatial_notes": "同上。",
+  "days": [{
+    "date": "2026-10-03", "city": "上海", "window": ["09:00", "20:00"],
+    "start": {"name": "酒店"}, "end": {"name": "上海站"},
+    "stops": [
+      {"name": "上海博物馆", "visit_minutes": 180, "basis": "官网建议 2-3 小时"},
+      {"name": "豫园老街", "visit_minutes": 120, "basis": "含午餐逛店约 2 小时"}
+    ],
+    "meal_rest_minutes": 90, "buffer_minutes": 30
+  }]
+}

@@ -1,0 +1,14 @@
+{
+  "title": "上海一日-超时样例",
+  "items": [{"name": "上海博物馆", "city": "上海", "visit_date": "2026-10-04"}],
+  "spatial_notes": "同上。",
+  "days": [{
+    "date": "2026-10-04", "city": "上海", "window": ["09:00", "18:00"],
+    "start": {"name": "酒店"}, "end": {"name": "上海站"},
+    "stops": [
+      {"name": "上海博物馆", "visit_minutes": 300, "basis": "含临展约 5 小时"},
+      {"name": "豫园老街", "visit_minutes": 240, "basis": "含晚餐约 4 小时"}
+    ],
+    "meal_rest_minutes": 60, "buffer_minutes": 20
+  }]
+}

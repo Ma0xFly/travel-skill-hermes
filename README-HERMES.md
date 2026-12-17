@@ -60,6 +60,14 @@ python3 ~/.hermes/skills/travelmapify/scripts/generate_leaflet_map.py geo.json t
 - 实测样本：故宫 → 提前 7 天 20:00（小程序）；颐和园 → 提前 7 天 21:00；国博 → 提前 7 天（时刻待确认）
 - 故障排查：Exa 免费 MCP 额度用尽时工具会显式报错（提示建自有 key），不会静默出空表
 
+## 行程时间账校验（tools/plan_review.py，2026-12-18 新增）
+
+- 入口：`python3 tools/plan_review.py trip.json -o plan_review_out`；stdout 一行 JSON 摘要，`-o` 写 `<prefix>.md`（结论 + 逐日时间账表 + 分段明细表 + 告警/错误）
+- 口径：`available = window − Σfixed`；`total = travel + visit + meal_rest + buffer`；`slack = available − total`；`travel` 用高德 `amap_client.plan_route` 实算，直线距离只用于缺省选方式（`<1500m` 步行，否则公交）
+- 实测记录（2026-12-18）：`pass.json` 真实高德冒烟 exit 0；高德对泛称地址（如「酒店」「上海站」）偶发 geocode/route 失败时对应段记 `unverified` 并告警放行（实测两次为 1–2 段 `unverified`、余量 130–175 分钟 ≥30，均 `pass_with_warnings`，不崩）；离线单测 11 项全过（3 fixture + 额外边界）
+- 坑：高德 transit 必须传**起点**城市的 `city`（缺 city 或 geocode 失败即 `unverified`）；未验证段放行阈值是 `slack ≥ 30` 分钟，`<30` 直接 `fail`；缺 `start`/`end` 是 `incomplete`（exit 3，「首末段未纳入」），不能宣称完整通过
+- 环境：`AMAP_KEY` 只在 `~/.hermes/.env`；脚本先 `sources_registry._load_env_fallback()` 再 import `amap_client`（config 在 import 时读 env），不打印 key
+
 ## 平台注册/控制台链接汇总
 
 | 平台 | 链接 | 免费额度 | 备注 |
