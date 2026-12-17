@@ -380,10 +380,22 @@ python3 -c "import json; t=json.load(open('tests/fixtures/plan_review/pass.json'
 2. **通勤分档色保留语义、降饱和且过对比度**：沿用 5 档（≤10 分 / 10-20 / 20-30 / >30 / 未测），文字与点用同一套且对 `--paper` 均 ≥4.5:1：绿 `#3f6b52`(5.42) · 黄褐 `#7d6120`(5.17) · 橙 `#a04a1c`(5.33) · 红 `#9c3b2a`(6.06) · 未测灰 `#6b6151`(5.39)。（原提议的 `#4d7c5f/#b08a2e/#c9642f` 在纸色上只有 4.27/2.86/3.48，作文字不过关，弃用。）图例、点位、表格圆点同一套色。
 3. **底图降噪（只挂瓦片层）**：CSS filter **只加在 `.leaflet-tile-pane`**（如 `saturate(.55) contrast(.92) brightness(1.04)`，可加轻微 sepia）；**不得**给 `#map`、`.leaflet-pane` 或 `.leaflet-map-pane` 加 filter/opacity——Leaflet 的 marker 在 `.leaflet-marker-pane`、距离圈在 `.leaflet-overlay-pane`，挂父层会把点位和距离圈一起洗灰并新建层叠上下文。瓦片失败提示 `#tilefail` 与距离圈、点位必须保持原样可读。
 4. **Leaflet 控件/弹窗也要纸色**（不要白弹窗、黑控件配纸色页）：
-   - `.leaflet-popup-content-wrapper`：`background: var(--paper)`、`color: var(--ink)`、`border: 1px solid var(--line)`、圆角 8px、`box-shadow` 用浅墨影；`.leaflet-popup-tip` 背景 `var(--paper)`；弹窗内链接用 `#4a7c89`（teal）或 `#a04a1c`，不用默认蓝。
+   - `.leaflet-popup-content-wrapper`：`background: var(--paper)`、`color: var(--ink)`、`border: 1px solid var(--line)`、圆角 8px、`box-shadow` 用浅墨影；`.leaflet-popup-tip` 背景 `var(--paper)`；弹窗内链接统一 `#3f6b75`（5.21:1），不用默认蓝、**不要用 `#4a7c89`**（纸底上仅 4.11:1，作文字不过线）。
    - `.leaflet-control-zoom a`：背景 `var(--paper)`、字 `var(--ink)`、边框 `var(--line)`，hover 背景 `var(--paper-2)`。
    - `.leaflet-control-attribution`：背景 `rgba(246,241,228,.85)`、字 `#6b6151`（链接同色加深）。
    - 「全览（含远端房源）」按钮同步浅纸色（现为 `#1b2330` 暗色写死在 JS 里，需一并改）。
+   - **内联旧色必须全部换掉**（在 `HTML` 模板里散落的写死颜色，不进主题就会在纸色页上剩蓝点/紫点/蓝链接/橙警告）：
+
+     | 旧值（位置） | 换成 | 备注 |
+     |---|---|---|
+     | `.work` `#3b82f6`（工作点填充） | `#4a7c89` | 仅作 marker 填充，非文字（4.11:1 ≥3:1 图形线即可）；不得用于文字 |
+     | `.worklabel` 字 `#93c5fd` / 边 `#2f4f7a`（1.60:1） | 纸底 `var(--paper)`、字 `var(--ink)`、边 `var(--line)`（若强调可用 `#3f6b75` 字） | 旧蓝字在纸底不可读 |
+     | `.rent` `#a855f7`（房源点填充） | `#e4572e` | 仅作 marker 填充（3.27:1 ≥3:1 图形线） |
+     | `.rentlabel` 框（现透明字 `#e6e8eb`） | 纸底 `var(--paper)`、字 `var(--ink)`、边 `var(--line)` | 价格标签在瓦片上要读得出 |
+     | `.rentrow b` `#c084fc`（房源价格文字，2.34:1） | `#a04a1c`（5.33:1） | 文字 |
+     | 全局 `a` `#58a6ff`（2.24:1） | `#3f6b75`（5.21:1），hover 用 `#2f5560` | 文字链接统一 |
+     | `.warn` `#f0883e`（2.24:1） | `#a04a1c`（5.33:1） | 警告文字 |
+     | `#tilefail` 橙字 `#f0b37e` / 橙底 `rgba(240,136,62,.12)` / 边 `#7d4a22`（1.63:1） | 纸底 `rgba(246,241,228,.92)`、字 `var(--ink)`、边 `var(--line)` | 仍保持「明显是告警」的边框即可 |
 5. **聚焦交互**：点/悬停侧栏行时，当前 marker 放大、其余 marker 降透明度（`opacity .35`），移开恢复；现有 `flyTo` 与 popup 行为不变。
 6. **开场取景**：首屏由 `fitBounds` 改为 `map.flyToBounds(near.pad(0.18), {duration: 1.2})`（若 `near` 为空保持现状）。
 7. 字号不得比现状更小（表格 ≥11.5px、正文 ≥12px、脚注 ≥10.5px）；`#wrap` 的 720px 最小宽不变（验收以 720 为准）。
@@ -402,7 +414,7 @@ python3 build_map.py \
 - 用浏览器打开产物，截 **三张图**：① 1440 全览；② 720 全览；③ 点击一行后的聚焦态（截图文件名写清点了哪一行）。瓦片必须真加载，不能停在 tilefail；
 - 在页面里执行 `document.documentElement.scrollWidth === window.innerWidth` 必须为 true（1440 与 720 都测）；
 - 对比度验收：页面里的正文/表格字/脚注/图例文字对底色的对比度 ≥4.5:1（脚本算 WCAG：`#6b6151`/`#f6f1e4`=5.39、`#26211a`/`#f6f1e4`=14.16、四档色 5.42/5.17/5.33/6.06、未测灰 5.39；`#8a7f6c` 只允许出现在装饰性元素上）。可在浏览器里 `getComputedStyle` 抽 3–4 个正文/脚注/图例节点算一遍并贴结果；
-- 点/悬停侧栏行后 `flyTo` + popup 正常、聚焦态生效（其余 marker 透明度 0.35）、popup 与 zoom 控件为纸色（第 3 张截图要能看出来）；
+- 点/悬停侧栏行后 `flyTo` + popup 正常、聚焦态生效（其余 marker 透明度 0.35）、popup 与 zoom 控件为纸色；**第 3 张截图必须能看出工作点（`#4a7c89` 纸色系青填充）、房源点（`#e4572e` 橙红填充）、弹窗/侧栏链接（`#3f6b75` 深青）都是纸色系**，页面上不再出现 `#3b82f6 / #a855f7 / #58a6ff / #f0883e` 旧色（可在浏览器里 `querySelectorAll('*')` 扫 computedStyle 确认这几个色值零命中）;
 - 原 `map-2026-11-09.html` 等既有产物不覆盖（输出到新路径）。
 
 ### 不做
