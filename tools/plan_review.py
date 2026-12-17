@@ -14,6 +14,7 @@ import re
 import sys
 from datetime import date
 from pathlib import Path
+from typing import NamedTuple
 
 _TOOLS_DIR = Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
@@ -53,6 +54,12 @@ SUMMARY_DAY_KEYS = (
 STATUS_EXIT = {"pass": 0, "fail": 1, "error": 2, "incomplete": 3}
 
 
+class _GeoResolution(NamedTuple):
+    location: str | None
+    reason: str | None
+    source: str | None
+
+
 def _is_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -76,6 +83,14 @@ def _parse_time_str(value) -> int | None:
 
 def _valid_loc_str(value) -> bool:
     return isinstance(value, str) and LOC_RE.match(value) is not None
+
+
+def _validate_loc(raw_loc, path: str, errors: list[str]) -> str | None:
+    if raw_loc is None or _valid_loc_str(raw_loc):
+        return raw_loc
+    # loc 只收 GCJ-02（高德坐标）的 "lng,lat"；WGS-84 会在国内底图上偏几百米。
+    errors.append(f"{path}.loc 必须是 GCJ-02 坐标 \"lng,lat\"：{raw_loc!r}")
+    return None
 
 
 def _validate_node(raw, path: str, errors: list[str], *, allow_mode: bool):
@@ -106,11 +121,7 @@ def _validate_node(raw, path: str, errors: list[str], *, allow_mode: bool):
     if mode is not None and (not isinstance(mode, str) or mode not in ALLOWED_MODES):
         errors.append(f"{path}.mode 不合法：{mode!r}")
         mode = None
-    loc = raw.get("loc")
-    if loc is not None and not _valid_loc_str(loc):
-        # loc 只收 GCJ-02（高德坐标）的 "lng,lat"；WGS-84 会在国内底图上偏几百米。
-        errors.append(f"{path}.loc 必须是 GCJ-02 坐标 \"lng,lat\"：{loc!r}")
-        loc = None
+    loc = _validate_loc(raw.get("loc"), path, errors)
     return {
         "name": name.strip(),
         "city": city.strip() if city else None,
@@ -248,10 +259,7 @@ def _validate_trip(trip) -> tuple[dict | None, list[str]]:
             ):
                 errors.append(f"{spath}.mode 不合法：{stop_mode!r}")
                 stop_mode = None
-            stop_loc = stop.get("loc")
-            if stop_loc is not None and not _valid_loc_str(stop_loc):
-                errors.append(f"{spath}.loc 必须是 GCJ-02 坐标 \"lng,lat\"：{stop_loc!r}")
-                stop_loc = None
+            stop_loc = _validate_loc(stop.get("loc"), spath, errors)
             stops.append({
                 "name": name.strip(),
                 "city": stop_city.strip() if stop_city else None,
@@ -405,7 +413,7 @@ def _resolve_node_city(node: dict, day_city: str) -> str:
 
 
 def _is_generic_name(name: str) -> bool:
-    """去掉全部空白（含全角空格）后整串精确匹配，绝不做子串判断。"""
+    """仅整串精确匹配泛称，绝不做子串匹配；「如家酒店」「虹桥火车站」属具体名称。"""
     if not isinstance(name, str):
         return False
     normalized = re.sub(r"[\s\u3000]+", "", name)
@@ -420,17 +428,26 @@ def _default_search_poi(name: str, city: str):
     if not getattr(result, "ok", False):
         return None
     data = getattr(result, "data", None)
-    return data if isinstance(data, list) else None
+    if not isinstance(data, list):
+        return None
+    return [
+        {
+            "name": item.get("name") if isinstance(item, dict) else getattr(item, "name", None),
+            "location": (
+                item.get("location") if isinstance(item, dict) else getattr(item, "location", None)
+            ),
+        }
+        for item in data
+    ]
 
 
 def _top_poi(result) -> tuple[str, str] | None:
     if not isinstance(result, list) or not result:
         return None
     top = result[0]
-    if isinstance(top, dict):
-        poi_name, location = top.get("name"), top.get("location")
-    else:
-        poi_name, location = getattr(top, "name", None), getattr(top, "location", None)
+    if not isinstance(top, dict):
+        return None
+    poi_name, location = top.get("name"), top.get("location")
     if not isinstance(poi_name, str) or not isinstance(location, str):
         return None
     poi_name, location = poi_name.strip(), location.strip()
@@ -480,9 +497,9 @@ def review_trip(trip, *, geocode_fn=None, route_fn=None, search_fn=None) -> dict
                 f"日期未覆盖：{item['visit_date']}（{item['name']} 的 visit_date 未出现在 days 中）"
             )
 
-    geo_cache: dict[tuple[str, str], tuple[str | None, str | None, str | None]] = {}
+    geo_cache: dict[tuple[str, str], _GeoResolution] = {}
 
-    def resolve_geo(name: str, city: str) -> tuple[str | None, str | None, str | None]:
+    def resolve_geo(name: str, city: str) -> _GeoResolution:
         key = (name, city)
         if key in geo_cache:
             return geo_cache[key]
@@ -498,7 +515,7 @@ def review_trip(trip, *, geocode_fn=None, route_fn=None, search_fn=None) -> dict
             else:
                 reason = None
         if location is not None:
-            geo_cache[key] = (location, None, "amap")
+            geo_cache[key] = _GeoResolution(location, None, "amap")
             return geo_cache[key]
         # 泛称禁止 POI 回退：随便抓一个酒店当起点比 unverified 更糟。
         if not _is_generic_name(name):
@@ -510,10 +527,10 @@ def review_trip(trip, *, geocode_fn=None, route_fn=None, search_fn=None) -> dict
                 poi_reason = f"POI 搜索异常：{exc}"
             top = _top_poi(poi_result)
             if top is not None and _poi_matches_query(name, top[0]):
-                geo_cache[key] = (top[1], None, "amap_poi")
+                geo_cache[key] = _GeoResolution(top[1], None, "amap_poi")
                 return geo_cache[key]
             reason = f"{reason}；{poi_reason}"
-        geo_cache[key] = (None, reason, None)
+        geo_cache[key] = _GeoResolution(None, reason, None)
         return geo_cache[key]
 
     for day in normalized["days"]:
@@ -561,12 +578,12 @@ def review_trip(trip, *, geocode_fn=None, route_fn=None, search_fn=None) -> dict
 
         for node in nodes:
             if node.get("loc"):
-                loc, reason, resolved_source = node["loc"], None, "coord"
+                resolution = _GeoResolution(node["loc"], None, "coord")
             else:
-                loc, reason, resolved_source = resolve_geo(node["name"], node["city"])
-            node["location"] = loc
-            node["geo_error"] = reason
-            node["resolved_source"] = resolved_source
+                resolution = resolve_geo(node["name"], node["city"])
+            node["location"] = resolution.location
+            node["geo_error"] = resolution.reason
+            node["resolved_source"] = resolution.source
 
         for idx in range(len(nodes) - 1):
             origin = nodes[idx]

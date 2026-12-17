@@ -52,6 +52,44 @@ def load_fixture(name):
         return json.load(f)
 
 
+def make_geocode_fail(*names):
+    failing = set(names)
+
+    def geocode(name, city):
+        if name in failing:
+            return None
+        return fake_geocode(name, city)
+
+    return geocode
+
+
+def make_route_hit(endpoint, loc, duration_s, distance_m):
+    """Override route result when origin/dest loc matches; otherwise use fake_route."""
+
+    def route_fn(origin_loc, dest_loc, city, mode):
+        matched = origin_loc if endpoint == "origin" else dest_loc
+        if matched == loc:
+            return {
+                "ok": True,
+                "duration_s": duration_s,
+                "distance_m": distance_m,
+                "error": None,
+            }
+        return fake_route(origin_loc, dest_loc, city, mode)
+
+    return route_fn
+
+
+def make_recording_search(responses):
+    calls = []
+
+    def search_fn(name, city):
+        calls.append((name, city))
+        return responses.get(name, [])
+
+    return calls, search_fn
+
+
 class PlanReviewFixtureTests(unittest.TestCase):
     def test_pass_fixture(self):
         trip = load_fixture("pass.json")
@@ -346,26 +384,15 @@ class PlanReviewResolveTests(unittest.TestCase):
         trip = load_fixture("pass.json")
         trip["days"][0]["start"] = {"name": "上海虹桥站"}
         poi_loc = "121.320081,31.193964"
-        search_calls = []
-
-        def fail_hongqiao(name, city):
-            if name == "上海虹桥站":
-                return None
-            return fake_geocode(name, city)
-
-        def search_fn(name, city):
-            search_calls.append((name, city))
-            if name == "上海虹桥站":
-                return [{"name": "上海虹桥站", "location": poi_loc}]
-            return []
-
-        def route_fn(origin_loc, dest_loc, city, mode):
-            if origin_loc == poi_loc:
-                return {"ok": True, "duration_s": 1200, "distance_m": 2100, "error": None}
-            return fake_route(origin_loc, dest_loc, city, mode)
+        search_calls, search_fn = make_recording_search({
+            "上海虹桥站": [{"name": "上海虹桥站", "location": poi_loc}],
+        })
 
         result = pr.review_trip(
-            trip, geocode_fn=fail_hongqiao, route_fn=route_fn, search_fn=search_fn
+            trip,
+            geocode_fn=make_geocode_fail("上海虹桥站"),
+            route_fn=make_route_hit("origin", poi_loc, 1200, 2100),
+            search_fn=search_fn,
         )
         self.assertEqual(result["status"], "pass")
         self.assertEqual(result["exit"], 0)
@@ -382,20 +409,10 @@ class PlanReviewResolveTests(unittest.TestCase):
         trip["days"][0]["end"] = {"name": "上海虹桥站"}
         poi_loc = "121.320081,31.193964"
 
-        def fail_hongqiao(name, city):
-            if name == "上海虹桥站":
-                return None
-            return fake_geocode(name, city)
-
-        def route_fn(origin_loc, dest_loc, city, mode):
-            if dest_loc == poi_loc:
-                return {"ok": True, "duration_s": 1800, "distance_m": 3000, "error": None}
-            return fake_route(origin_loc, dest_loc, city, mode)
-
         result = pr.review_trip(
             trip,
-            geocode_fn=fail_hongqiao,
-            route_fn=route_fn,
+            geocode_fn=make_geocode_fail("上海虹桥站"),
+            route_fn=make_route_hit("dest", poi_loc, 1800, 3000),
             search_fn=lambda name, city: [{"name": "虹桥站", "location": poi_loc}],
         )
         day = result["days"][0]
@@ -407,14 +424,9 @@ class PlanReviewResolveTests(unittest.TestCase):
         trip = load_fixture("pass.json")
         trip["days"][0]["end"] = {"name": "上海站"}
 
-        def fail_end(name, city):
-            if name == "上海站":
-                return None
-            return fake_geocode(name, city)
-
         result = pr.review_trip(
             trip,
-            geocode_fn=fail_end,
+            geocode_fn=make_geocode_fail("上海站"),
             route_fn=fake_route,
             search_fn=lambda name, city: [
                 {"name": "上海某快捷酒店", "location": "121.4000,31.2000"}
@@ -431,19 +443,15 @@ class PlanReviewResolveTests(unittest.TestCase):
             with self.subTest(name=generic):
                 trip = load_fixture("pass.json")
                 trip["days"][0]["start"] = {"name": generic}
-                search_calls = []
-
-                def geo(name, city):
-                    if name == generic:
-                        return None
-                    return fake_geocode(name, city)
-
-                def search_fn(name, city):
-                    search_calls.append((name, city))
-                    return [{"name": name, "location": "121.4700,31.2300"}]
+                search_calls, search_fn = make_recording_search({
+                    generic: [{"name": generic, "location": "121.4700,31.2300"}],
+                })
 
                 result = pr.review_trip(
-                    trip, geocode_fn=geo, route_fn=fake_route, search_fn=search_fn
+                    trip,
+                    geocode_fn=make_geocode_fail(generic),
+                    route_fn=fake_route,
+                    search_fn=search_fn,
                 )
                 self.assertTrue(
                     any("疑似泛称名称" in w and "loc" in w for w in result["warnings"]),
@@ -464,26 +472,15 @@ class PlanReviewResolveTests(unittest.TestCase):
                 trip = load_fixture("pass.json")
                 trip["days"][0]["start"] = {"name": specific}
                 poi_loc = "121.4600,31.2100"
-                search_calls = []
-
-                def geo(name, city):
-                    if name == specific:
-                        return None
-                    return fake_geocode(name, city)
-
-                def search_fn(name, city):
-                    search_calls.append((name, city))
-                    if name == specific:
-                        return [{"name": specific, "location": poi_loc}]
-                    return []
-
-                def route_fn(origin_loc, dest_loc, city, mode):
-                    if origin_loc == poi_loc:
-                        return {"ok": True, "duration_s": 600, "distance_m": 1000, "error": None}
-                    return fake_route(origin_loc, dest_loc, city, mode)
+                search_calls, search_fn = make_recording_search({
+                    specific: [{"name": specific, "location": poi_loc}],
+                })
 
                 result = pr.review_trip(
-                    trip, geocode_fn=geo, route_fn=route_fn, search_fn=search_fn
+                    trip,
+                    geocode_fn=make_geocode_fail(specific),
+                    route_fn=make_route_hit("origin", poi_loc, 600, 1000),
+                    search_fn=search_fn,
                 )
                 self.assertEqual(result["status"], "pass")
                 self.assertEqual(result["exit"], 0)
