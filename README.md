@@ -12,7 +12,7 @@
 |---|---|---|
 | 联网搜索 | 单引擎（DDG，中文查询基本为空） | **Exa → Tavily** 降级链，中文旅游查询实测可用 |
 | 深度攻略 | 无 | **小红书 → B站 → 抖音** 真人攻略链（点赞/播放量=热度信号） |
-| 结构化事实 | 仅路线 | + **高德 POI**（评分/地址/类型）、**和风天气**（实况+3天预报） |
+| 结构化事实 | 仅路线 | + **高德 POI**（评分/地址/类型）、**天气**（和风 ≤3天且窗口在今起3天内，需 QWEATHER_KEY+QWEATHER_API_HOST → Open-Meteo >3天/远日期/零 key 兜底，16 天） |
 | 行程时长 | 封顶「一天」（多日请求被静默降级或报错） | **days 字段（2–15 天）**，多日输出骨架：总览表+逐日明细+避坑+预算 |
 | 工程化 | 手动备份 | .gitignore、版本快照、跨进程风控锁 |
 
@@ -31,7 +31,7 @@
 | `web_search` | Exa(30) → Tavily(20) | 开放时间/门票/政策/官方通知 |
 | `travel_notes` | 小红书(35) → B站(32) → 抖音(28) | 真人体验/踩坑/路线（⚠️ 各有风控节流） |
 | `poi_detail` | 高德 POI(28) | 结构化：评分/地址/类型 |
-| `weather` | 和风天气(15) | 实况 + 3 天预报 |
+| 天气（独立入口，非 ENGINES） | 和风（≤3天且窗口在今起3天内，需 QWEATHER_KEY+QWEATHER_API_HOST）→ Open-Meteo（>3天/远日期/零 key 兜底，16 天） | 结构化 `get_weather` 逐日天气 + 出游建议 |
 
 已评估不接：DDG（中文空结果）、SearXNG（公共实例禁 JSON）、马蜂窝/大众点评（强风控）。
 
@@ -53,7 +53,7 @@ python3 ~/.hermes/skills/travelmapify/scripts/generate_leaflet_map.py geo.json t
 |---|---|---|
 | `AMAP_KEY` | ✅ | 高德 Web 服务 key（geocode/POI/路线） |
 | `TAVILY_API_KEY` | ✅ | 搜索链第 2 顺位 |
-| `QWEATHER_KEY` + `QWEATHER_API_HOST` | 可选 | 和风 V4 专属 Host |
+| `QWEATHER_KEY` + `QWEATHER_API_HOST` | 可选 | 和风 V4 key + 专属 API Host（仅 ≤3天且窗口在今起3天内使用；>3天/远日期/零 key 由 Open-Meteo 兜底，16 天） |
 | `EXA_API_KEY` | 可选 | 走 mcporter（`exa.web_search_exa`），需代理 |
 
 travel_notes 链依赖本地工具（缺失自动降级到下一信源）：[Spider_XHS](https://github.com/...)（小红书，venv + cookie）、bili-cli（B站，可拉字幕全文）、[MediaCrawler](https://github.com/NanmiCoder/MediaCrawler)（抖音，扫码登录态缓存）。

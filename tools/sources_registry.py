@@ -13,10 +13,14 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import date, datetime, timedelta
+from pathlib import Path
 
 REQUEST_TIMEOUT = 12
+WEATHER_TIMEOUT = 15  # Open-Meteo geocoding 首次实测约 8s，12s 超时不够稳
 UA = {"User-Agent": "travel-skill/1.1 (sources-registry)"}
 
 _EXA_PROXY = "http://127.0.0.1:7897"  # Clash Verge 混合端口；无代理环境自动跳过 exa
@@ -273,43 +277,387 @@ def _call_amap_poi(query: str, limit: int) -> list[dict]:
     return items
 
 
-# ---------------------------------------------------------------- 和风天气
-def _call_qweather(query: str, limit: int) -> list[dict]:
-    """和风天气（实况+3天预报）。Console V4 起需专属 API Host。
+# ---------------------------------------------------------------- 天气（结构化入口）
+# 和风 / Open-Meteo 不再挂 ENGINES：按日期窗口分派，避免 3d 预报对多日请求静默截断。
+_WEATHER_GEO_CACHE = Path(__file__).resolve().parents[1] / ".cache" / "weather_geo.json"
 
-    env: QWEATHER_KEY + QWEATHER_API_HOST（控制台→设置→API Host，
-    形如 abc123.qweatherapi.com）。query 为城市名（中文）。
-    """
+_WMO_LABELS = {
+    0: "晴", 1: "晴间多云", 2: "多云", 3: "阴",
+    45: "雾", 48: "雾",
+    51: "毛毛雨", 53: "毛毛雨", 55: "毛毛雨",
+    56: "冻毛毛雨", 57: "冻毛毛雨",
+    61: "小雨", 63: "中雨", 65: "大雨",
+    66: "冻雨", 67: "冻雨",
+    71: "小雪", 73: "中雪", 75: "大雪", 77: "雪粒",
+    80: "阵雨", 81: "阵雨", 82: "阵雨",
+    85: "阵雪", 86: "阵雪",
+    95: "雷阵雨", 96: "雷阵雨伴冰雹", 99: "雷阵雨伴冰雹",
+}
+_WIND_DIRS = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"]
+
+
+def _weather_error(city: str, message: str) -> dict:
+    return {"ok": False, "source": "none", "city": city, "error": message}
+
+
+def _weather_get_json(url: str) -> dict:
+    """Open-Meteo 本机偶发 SSL EOF/空响应，重试一次再判定失败。"""
+    last_error: Exception | None = None
+    for _ in range(2):
+        try:
+            return _http_get_json(url, timeout=WEATHER_TIMEOUT)
+        except urllib.error.HTTPError:
+            raise  # HTTP 错误（含 429 限流）不重试
+        except Exception as exc:
+            last_error = exc
+    raise last_error or RuntimeError("请求失败")
+
+
+def _to_int(value) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(round(float(value)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _wmo_label(code) -> str:
+    code_int = _to_int(code)
+    if code_int is None:
+        return f"未知({code})"
+    return _WMO_LABELS.get(code_int, f"未知({code_int})")
+
+
+def _wind_label(speed, direction_deg) -> str:
+    if speed is None:
+        return ""
+    try:
+        speed_val = float(speed)
+    except (TypeError, ValueError):
+        return ""
+    if direction_deg is None:
+        return f"{speed_val:.0f}km/h"
+    try:
+        deg = float(direction_deg) % 360
+        direction = _WIND_DIRS[int((deg + 22.5) // 45) % 8] + "风"
+    except (TypeError, ValueError):
+        return f"{speed_val:.0f}km/h"
+    return f"{direction} {speed_val:.0f}km/h"
+
+
+def _load_geo_cache() -> dict:
+    try:
+        with open(_WEATHER_GEO_CACHE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_geo_cache(cache: dict) -> None:
+    # 缓存只是省请求的加速层，写失败不能影响本次天气查询
+    try:
+        _WEATHER_GEO_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        with open(_WEATHER_GEO_CACHE, "w", encoding="utf-8") as f:
+            json.dump(cache, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def _parse_amap_location(location: str) -> tuple[float, float] | None:
+    """高德 location 为 "lng,lat"，转成 (lat, lon) 并保留 2 位小数。"""
+    try:
+        lng_s, lat_s = str(location).split(",", 1)
+        return round(float(lat_s), 2), round(float(lng_s), 2)
+    except (ValueError, TypeError):
+        return None
+
+
+def _geocode_for_weather(city: str) -> tuple[float, float]:
+    """国内优先高德，失败/空坐标才回退 Open-Meteo geocoding；结果缓存到 .cache/weather_geo.json。"""
+    cache = _load_geo_cache()
+    cached = cache.get(city)
+    if isinstance(cached, dict) and cached.get("lat") is not None and cached.get("lon") is not None:
+        try:
+            return round(float(cached["lat"]), 2), round(float(cached["lon"]), 2)
+        except (TypeError, ValueError):
+            pass
+
+    lat = lon = None
+    provider = None
+    reason = ""
+    try:
+        import amap_client
+        result = amap_client.geocode(city)
+        if result.ok and isinstance(result.data, dict):
+            parsed = _parse_amap_location(result.data.get("location", ""))
+            if parsed:
+                lat, lon = parsed
+                provider = "amap"
+            else:
+                reason = "高德返回坐标为空"
+        elif not result.ok:
+            reason = result.error or "高德未找到坐标"
+        else:
+            reason = "高德返回坐标为空"
+    except Exception as exc:
+        reason = f"高德异常：{exc}"
+
+    if provider is None:
+        try:
+            params = {"name": city, "count": 1, "language": "zh"}
+            url = "https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode(params)
+            payload = _weather_get_json(url)
+            results = payload.get("results") or []
+            if results:
+                first = results[0]
+                lat = float(first["latitude"])
+                lon = float(first["longitude"])
+                provider = "open-meteo"
+            else:
+                extra = "Open-Meteo geocoding 无结果"
+                reason = f"{reason}; {extra}" if reason else extra
+        except Exception as exc:
+            extra = f"Open-Meteo geocoding 异常：{exc}"
+            reason = f"{reason}; {extra}" if reason else extra
+
+    if provider is None or lat is None or lon is None:
+        raise RuntimeError(f"坐标获取失败：{reason or '无结果'}")
+
+    lat, lon = round(lat, 2), round(lon, 2)
+    cache[city] = {"lat": lat, "lon": lon, "provider": provider}
+    _save_geo_cache(cache)
+    return lat, lon
+
+
+def _qweather_get(path: str, params: dict, host: str) -> dict:
+    url = f"https://{host}{path}?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(url, headers={**UA, "Accept-Encoding": "gzip"})
+    with urllib.request.urlopen(req, timeout=WEATHER_TIMEOUT) as resp:
+        raw = resp.read()
+        if resp.headers.get("Content-Encoding") == "gzip":
+            import gzip
+            raw = gzip.decompress(raw)
+        return json.loads(raw.decode("utf-8"))
+
+
+def _qweather_check(payload: dict, what: str) -> None:
+    code = str(payload.get("code", ""))
+    if code and code != "200":
+        raise RuntimeError(f"和风{what}返回 code={code}")
+
+
+def _fetch_qweather(city: str, start: date, days: int) -> dict:
+    """和风结构化取数：city lookup → now + 3d；窗口条件由 get_weather 预先保证。"""
     key = os.getenv("QWEATHER_KEY", "")
-    host = os.getenv("QWEATHER_API_HOST", "").replace("https://", "").strip("/")
+    host = os.getenv("QWEATHER_API_HOST", "").replace("https://", "").replace("http://", "").strip("/")
     if not key or not host:
-        raise RuntimeError("QWEATHER_KEY / QWEATHER_API_HOST 未配置（V4 控制台获取专属 Host）")
+        raise RuntimeError("QWEATHER_KEY / QWEATHER_API_HOST 未配置")
 
-    def _get(path: str, params: dict) -> dict:
-        url = f"https://{host}{path}?{urllib.parse.urlencode(params)}"
-        req = urllib.request.Request(url, headers={"Accept-Encoding": "gzip"})
-        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-            raw = resp.read()
-            if resp.headers.get("Content-Encoding") == "gzip":
-                import gzip
-                raw = gzip.decompress(raw)
-            return json.loads(raw.decode("utf-8"))
+    geo = _qweather_get("/geo/v2/city/lookup", {"location": city, "key": key, "number": 1}, host)
+    _qweather_check(geo, "城市查询")
+    locations = geo.get("location") or []
+    if not locations:
+        raise RuntimeError(f"和风未找到城市：{city}")
+    loc = locations[0]
+    country = str(loc.get("country") or "").strip()
+    if country and country != "中国":
+        # 和风城市库覆盖海外但字段/语言不稳定，统一交给 Open-Meteo（见验收海外城市用例）
+        raise RuntimeError(f"仅支持国内城市（{country}），改用 Open-Meteo")
+    city_id = loc.get("id")
+    if not city_id:
+        raise RuntimeError(f"和风城市 ID 为空：{city}")
 
-    geo = _get("/geo/v2/city/lookup", {"location": query, "key": key, "number": 1})
-    loc = geo.get("location", [{}])[0]
-    city_id, city_name = loc.get("id"), loc.get("name", query)
-    now = _get("/v7/weather/now", {"location": city_id, "key": key})
-    daily = _get("/v7/weather/3d", {"location": city_id, "key": key})
+    now_payload = _qweather_get("/v7/weather/now", {"location": city_id, "key": key}, host)
+    _qweather_check(now_payload, "实况")
+    daily_payload = _qweather_get("/v7/weather/3d", {"location": city_id, "key": key}, host)
+    _qweather_check(daily_payload, "预报")
 
-    n = now.get("now", {})
-    out = [{"title": f"{city_name} 实时天气",
-            "url": "https://www.qweather.com/",
-            "snippet": f"{n.get('temp')}°C {n.get('text')} 湿度{n.get('humidity')}% 风{n.get('windDir')}{n.get('windScale')}级"}]
-    for d in daily.get("daily", [])[:limit - 1 if limit > 1 else 1]:
-        out.append({"title": f"{city_name} {d.get('fxDate')}",
-                    "url": "https://www.qweather.com/",
-                    "snippet": f"{d.get('textDay')} {d.get('tempMin')}~{d.get('tempMax')}°C 降水{d.get('precip')}mm"})
-    return out
+    now = now_payload.get("now") or {}
+    if not now:
+        raise RuntimeError("和风实况返回空")
+    temp_c = _to_int(now.get("temp"))
+    if temp_c is None:
+        raise RuntimeError("和风实况温度缺失")
+    current = {
+        "label": now.get("text", ""),
+        "temp_c": temp_c,
+        "humidity": _to_int(now.get("humidity")),
+        "wind": f"{now.get('windDir', '')} {now.get('windScale', '')}级".strip(),
+        "report_time": now_payload.get("updateTime") or now.get("obsTime") or "",
+    }
+
+    start_iso = start.isoformat()
+    end_iso = (start + timedelta(days=days - 1)).isoformat()
+    selected = [
+        item for item in (daily_payload.get("daily") or [])
+        if start_iso <= str(item.get("fxDate") or "") <= end_iso
+    ]
+    selected.sort(key=lambda item: str(item.get("fxDate") or ""))
+    if len(selected) < days:
+        raise RuntimeError(f"和风 3d 预报不足 {days} 天（实际 {len(selected)} 天）")
+    selected = selected[:days]
+
+    days_out = []
+    for item in selected:
+        low = _to_int(item.get("tempMin"))
+        high = _to_int(item.get("tempMax"))
+        if low is None or high is None:
+            raise RuntimeError("和风预报温度缺失")
+        days_out.append({
+            "date": str(item.get("fxDate")),
+            "label": item.get("textDay", ""),
+            "low": low,
+            "high": high,
+            "precip_prob": None,
+            "wind": f"{item.get('windDirDay', '')} {item.get('windScaleDay', '')}级".strip(),
+            "source": "qweather",
+        })
+
+    return {
+        "ok": True,
+        "city": city,
+        "source": "qweather",
+        "current": current,
+        "days": days_out,
+        "attribution": "数据来源：和风天气 QWeather",
+        "truncated": False,
+        "warnings": [],
+    }
+
+
+def _fetch_open_meteo(city: str, start: date, days: int, warnings: list[str]) -> dict:
+    today = date.today()
+    max_date = today + timedelta(days=15)
+    if start > max_date:
+        return _weather_error(city, f"起始日期超出预报范围，最远可报日期为 {max_date.isoformat()}")
+
+    warnings = list(warnings)
+    truncated = False
+    if start < today:
+        warnings.append("起始日期早于今天，已从今天起报")
+        start = today
+
+    end = start + timedelta(days=days - 1)
+    if end > max_date:
+        requested_end = end
+        end = max_date
+        truncated = True
+        warnings.append(
+            f"请求区间 {start.isoformat()}~{requested_end.isoformat()} 超出最远可报日期 "
+            f"{max_date.isoformat()}，实际区间 {start.isoformat()}~{end.isoformat()}"
+        )
+    count = (end - start).days + 1
+
+    try:
+        lat, lon = _geocode_for_weather(city)
+    except Exception as exc:
+        return _weather_error(city, str(exc))
+
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "daily": (
+            "weather_code,temperature_2m_max,temperature_2m_min,"
+            "precipitation_probability_max,wind_speed_10m_max,wind_direction_10m_dominant"
+        ),
+        "timezone": "auto",
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+    }
+    url = "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(params)
+    try:
+        payload = _weather_get_json(url)
+    except Exception as exc:
+        return _weather_error(city, f"Open-Meteo 请求失败：{exc}")
+
+    daily = payload.get("daily") or {}
+    times = daily.get("time") or []
+    if not times:
+        return _weather_error(city, "Open-Meteo 返回预报为空")
+
+    def _at(seq, idx):
+        return seq[idx] if idx < len(seq) else None
+
+    items = []
+    for idx, day_str in enumerate(times):
+        day_text = str(day_str)[:10]
+        if not (start.isoformat() <= day_text <= end.isoformat()):
+            continue
+        low = _to_int(_at(daily.get("temperature_2m_min") or [], idx))
+        high = _to_int(_at(daily.get("temperature_2m_max") or [], idx))
+        if low is None or high is None:
+            return _weather_error(city, "Open-Meteo 温度字段缺失")
+        precip = _to_int(_at(daily.get("precipitation_probability_max") or [], idx))
+        if precip is not None:
+            precip = max(0, min(100, precip))
+        items.append({
+            "date": day_text,
+            "label": _wmo_label(_at(daily.get("weather_code") or [], idx)),
+            "low": low,
+            "high": high,
+            "precip_prob": precip,
+            "wind": _wind_label(
+                _at(daily.get("wind_speed_10m_max") or [], idx),
+                _at(daily.get("wind_direction_10m_dominant") or [], idx),
+            ),
+            "source": "open-meteo",
+        })
+    items.sort(key=lambda item: item["date"])
+    if len(items) != count:
+        return _weather_error(city, f"Open-Meteo 返回天数不符：期望 {count} 天，实际 {len(items)} 天")
+
+    return {
+        "ok": True,
+        "city": city,
+        "source": "open-meteo",
+        "current": None,
+        "days": items,
+        "attribution": "Weather data by Open-Meteo.com (CC BY 4.0)",
+        "truncated": truncated,
+        "warnings": warnings,
+    }
+
+
+def get_weather(city: str, start_date: str | None = None, days: int = 3) -> dict:
+    """结构化天气入口：按窗口分派和风/Open-Meteo；和风失败自动降级并在 warnings 留原因。"""
+    if city is None or not str(city).strip():
+        return _weather_error(city, "缺少城市")
+    city = str(city).strip()
+
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        return _weather_error(city, f"days 不合法：{days!r}")
+    if days < 1:
+        return _weather_error(city, "days 必须为正整数")
+
+    today = date.today()
+    if start_date is None or start_date == "":
+        start = today
+    else:
+        start_text = str(start_date)
+        try:
+            if len(start_text) != 10:
+                raise ValueError
+            start = datetime.strptime(start_text, "%Y-%m-%d").date()
+        except ValueError:
+            return _weather_error(city, f"start_date 格式应为 YYYY-MM-DD：{start_date!r}")
+
+    horizon_end = today + timedelta(days=2)
+    qweather_ok = (
+        days <= 3
+        and today <= start <= horizon_end
+        and start + timedelta(days=days - 1) <= horizon_end
+    )
+    fallback_warnings: list[str] = []
+    if qweather_ok:
+        try:
+            return _fetch_qweather(city, start, days)
+        except Exception as exc:
+            fallback_warnings.append(f"和风不可用：{exc}")
+    return _fetch_open_meteo(city, start, days, fallback_warnings)
 
 
 # ---------------------------------------------------------------- 抖音
@@ -389,7 +737,7 @@ ENGINES: list[dict] = [
     {"name": "bilibili",    "role": "travel_notes", "weight": 32, "enabled": True, "callable": _call_bilibili},   # 全文: bilibili_subtitle_text(bvid)
     {"name": "douyin",      "role": "travel_notes", "weight": 28, "enabled": True, "callable": _call_douyin},     # ⚠️ 慢速(~1min/次,MediaCrawler 拉起浏览器)；登录态已缓存
     {"name": "amap_poi",  "role": "poi_detail",   "weight": 28, "enabled": True, "callable": _call_amap_poi},  # 需 AMAP_KEY
-    {"name": "qweather",  "role": "weather",      "weight": 15, "enabled": True, "callable": _call_qweather},  # 需 QWEATHER_KEY + QWEATHER_API_HOST（V4 专属 Host）
+    # 天气查询不走 ENGINES（和风/Open-Meteo 按日期窗口结构化分派），见 get_weather(city, start_date, days)
     # -- 预留位：接入 = 加条目 + _call_* 函数 --
     # -- 已评估、明确不接（防重复踩坑） --
     # duckduckgo: 2026-09-21 下线，中文旅游查询基本为空；_call_duckduckgo 保留可随时加回

@@ -207,17 +207,29 @@
 
 ```json
 {
-  "city": "杭州",
+  "city": "上海",
   "current": {
-    "weather": "多云",
-    "temperature": "26",
-    "humidity": "74",
-    "wind_direction": "东南",
-    "wind_power": "3级",
-    "report_time": "2026-04-16T10:00:00+08:00"
+    "label": "多云",
+    "temp_c": 8,
+    "humidity": 64,
+    "wind": "东北风 3级",
+    "report_time": "2026-12-18T10:00+08:00"
   },
-  "forecast": [],
-  "travel_advice": ["当前天气整体适合常规出游。"]
+  "forecast": [
+    {
+      "date": "2026-12-18",
+      "label": "晴",
+      "low": 2,
+      "high": 11,
+      "precip_prob": 10,
+      "wind": "东北风 3级",
+      "source": "qweather"
+    }
+  ],
+  "travel_advice": ["当前天气整体适合常规出游，可优先安排户外景点。"],
+  "attribution": "数据来源：和风天气 QWeather",
+  "truncated": false,
+  "warnings": []
 }
 ```
 
@@ -290,7 +302,6 @@
 tools/
 ├── config.py
 ├── tool_types.py
-├── weather_client.py
 ├── amap_client.py
 ├── web_search.py
 ├── snapshot_store.py
@@ -307,13 +318,14 @@ tools/
 - 默认搜索参数
 - Skill 根目录配置
 
-### 8.2 `weather_client.py`
+### 8.2 `sources_registry.py` 天气入口
 
-负责：
+`get_weather(city, start_date=None, days=3)` 负责：
 
-- 城市天气查询
-- 未来 3 天天气预报
-- 旅游建议摘要
+- 按日期窗口结构化分派：`days<=3` 且窗口落在今起 3 天内且为国内城市走和风；长窗/远日期/海外/和风失败走 Open-Meteo（最长 16 天）
+- 统一逐日字段 `date / label / low / high / precip_prob / wind / source`，带 `attribution`、`truncated`、`warnings`
+- 坐标高德优先、失败回退 Open-Meteo geocoding，缓存于 `.cache/weather_geo.json`
+- `scripts/helper.py` 的 `handle_weather_request` 为唯一天气入口，调用它并生成出游建议
 
 ### 8.3 `amap_client.py`
 

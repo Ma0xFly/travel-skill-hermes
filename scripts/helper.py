@@ -11,7 +11,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from amap_client import geocode, plan_route
-from weather_client import build_weather_summary
+from sources_registry import get_weather
 from web_search import search_web
 
 DEFAULT_PROFILE: Dict[str, Any] = {
@@ -281,7 +281,54 @@ def build_response_outline(profile: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def handle_weather_request(profile: Dict[str, Any]) -> Dict[str, Any]:
-    return build_weather_summary(profile["city"]).to_dict()
+    """helper 天气请求的唯一入口：签名与顶层键保持兼容，内部只做 get_weather 薄封装。"""
+    city = profile.get("city")
+    start_date = profile.get("start_date") or None
+    days = profile.get("days") or 3
+    result = get_weather(city, start_date=start_date, days=days)
+    if not result.get("ok"):
+        return {
+            "ok": False,
+            "source": "weather",
+            "data": None,
+            "error": result.get("error") or "天气查询失败",
+        }
+
+    current = result.get("current") or {}
+    forecast = result.get("days") or []
+    primary_label = (current.get("label") if current else "") or (
+        forecast[0].get("label", "") if forecast else ""
+    )
+    travel_advice: List[str] = []
+    if "雨" in (primary_label or ""):
+        travel_advice.append("今天更适合安排室内景点或商圈，记得带雨具。")
+    else:
+        travel_advice.append("当前天气整体适合常规出游，可优先安排户外景点。")
+
+    if any(item.get("high") is not None and item.get("high") >= 30 for item in forecast):
+        travel_advice.append("气温偏高，建议避开正午长时间暴晒。")
+
+    if any(
+        keyword in (item.get("label") or "")
+        for item in forecast
+        for keyword in ("大雨", "暴雨", "雷阵雨")
+    ):
+        travel_advice.append("未来几天有明显降雨，路线里最好准备室内备选点。")
+
+    return {
+        "ok": True,
+        "source": result.get("source"),
+        "error": None,
+        "data": {
+            "city": result.get("city", city),
+            "current": result.get("current"),
+            "forecast": forecast,
+            "travel_advice": travel_advice,
+            "attribution": result.get("attribution", ""),
+            "truncated": result.get("truncated", False),
+            "warnings": result.get("warnings", []),
+        },
+    }
 
 
 def handle_route_request(profile: Dict[str, Any]) -> Dict[str, Any]:

@@ -7,7 +7,7 @@
 - Python 3.10+
 - Git
 - 可选：高德地图 API Key
-- 可选：和风天气 API Key
+- 可选：和风天气 API Key 与 API Host
 
 ## 2. 目录安装
 
@@ -37,7 +37,8 @@ git clone <your-repo-url> ~/.openclaw/workspace/skills/travel-skill
 
 ```bash
 AMAP_KEY=
-WEATHER_KEY=
+QWEATHER_KEY=
+QWEATHER_API_HOST=
 TRAVEL_SKILL_REQUEST_TIMEOUT=10
 WEB_SEARCH_BASE_URL=https://api.duckduckgo.com/
 ```
@@ -45,7 +46,7 @@ WEB_SEARCH_BASE_URL=https://api.duckduckgo.com/
 说明：
 
 - `AMAP_KEY`：用于地理编码、POI 搜索和路线规划
-- `WEATHER_KEY`：用于天气查询
+- `QWEATHER_KEY` / `QWEATHER_API_HOST`：可选，和风 V4 key 与专属 API Host；仅 ≤3 天且窗口在今起 3 天内使用，缺省/远日期自动走 Open-Meteo（最长 16 天）
 - `TRAVEL_SKILL_REQUEST_TIMEOUT`：工具请求超时时间，单位秒
 - `WEB_SEARCH_BASE_URL`：联网搜索接口地址
 
@@ -64,7 +65,6 @@ travel-skill/
 └── tools/
     ├── config.py
     ├── tool_types.py
-    ├── weather_client.py
     ├── amap_client.py
     ├── web_search.py
     ├── snapshot_store.py
@@ -75,10 +75,10 @@ travel-skill/
 
 ### 天气工具
 
-用于：
+通过 `tools/sources_registry.py` 的 `get_weather(city, start_date=None, days=3)`：
 
-- 查询实时天气
-- 查询未来天气预报
+- 和风（≤3 天且窗口在今起 3 天内，需 `QWEATHER_KEY` + `QWEATHER_API_HOST`）
+- Open-Meteo（>3 天/远日期/零 key 兜底，最长 16 天）
 - 生成出游建议
 
 ### 高德工具

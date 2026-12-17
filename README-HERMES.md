@@ -9,12 +9,12 @@
 | `AMAP_KEY` | ✅ 已配 | Web服务 key：REST geocode/POI/路线/搜索（travel-skill + travelmapify 直连） |
 | `TAVILY_API_KEY` | ✅ 已有 | 搜索引擎链第 2 顺位 |
 | `AMAP_JS_KEY` | ⬜ 建议补 | Web端(JS API) key：生成地图用自己的 key（现回退模板公开 key）。注意 JS key 和 REST key 是两种类型，[控制台](https://console.amap.com/dev/key/app) 创建时选「Web端(JS API)」 |
-| `WEATHER_KEY` | ⬜ 可选 | 和风天气，缺省时天气查询优雅降级 |
+| `QWEATHER_KEY` + `QWEATHER_API_HOST` | ⬜ 可选 | 和风 V4 key + 专属 API Host；仅 ≤3天且窗口在今起3天内使用，缺省/远日期自动走 Open-Meteo（16 天） |
 
 ## 改动清单
 
 ### travel-skill
-- **tools/sources_registry.py（新增）**：声明式信源注册表。搜索引擎链 **Exa(30) → Tavily(20) → DuckDuckGo(10)**，按 weight 降序、失败静默降级；`ENGINES` 列表末尾留有注释好的预留位（xiaohongshu / amap_poi / 12306 / qweather），接入 = 加条目 + `_call_*` 函数。
+- **tools/sources_registry.py（新增）**：声明式信源注册表。搜索引擎链 **Exa(30) → Tavily(20) → DuckDuckGo(10)**，按 weight 降序、失败静默降级；`ENGINES` 列表末尾留有注释好的预留位（xiaohongshu / amap_poi / 12306），接入 = 加条目 + `_call_*` 函数。
 - **tools/web_search.py（重写）**：改走 `search_with_chain()`；返回的 `source` 字段 = 实际命中引擎名。原 DDG-only 逻辑废弃（中文旅游查询基本返回空）。
 
 ### travelmapify（v3 重构）
@@ -50,7 +50,7 @@ python3 ~/.hermes/skills/travelmapify/scripts/generate_leaflet_map.py geo.json t
   - B站：bili-cli 搜索（播放量/时长=热度深度信号）；`bilibili_subtitle_text(bvid)` 可续接字幕全文（22min 攻略视频实测 13.8K 字符）
   - 抖音：MediaCrawler（~/Projects/MediaCrawler，Playwright 扫码登录态已缓存）；⚠️ 慢速 ~1min/次（每次拉起浏览器）；实测命中 57 万赞西湖避坑攻略；按 aweme_id 去重、按点赞降序；抖音官方开放平台关键词搜索不向个人开放，此为唯一可行路径
 - **poi_detail 链**（结构化事实）：**高德 POI(28)** ✅ 实测：`灵隐寺 | 法云弄1号 · 国家级景点`
-- **weather 链**（行前天气检查）：**和风天气(15)** ✅ 实测：实况+3天预报；⚠️ Console V4 需专属 API Host（`QWEATHER_API_HOST`）
+- **weather（结构化入口，不在 ENGINES）**：`sources_registry.get_weather(city, start_date=None, days=3)` 按日期窗口分派——**和风**（`days<=3` 且起始日与结束日都在今起 3 天内，需 `QWEATHER_KEY` + `QWEATHER_API_HOST`，⚠️ Console V4 需专属 API Host）→ **Open-Meteo**（>3 天/远日期/零 key 或和风失败兜底，免费无 key，最长 16 天，CC BY 4.0）；和风失败时 `warnings` 写「和风不可用：<原因>」。实测（2026-12-18）：上海默认 3 天命中和风、7 天与 10 天后短窗命中 Open-Meteo、`QWEATHER_KEY=` 空值自动降级并带 warning、海外 Kyoto 被和风判定非国内后降级 Open-Meteo 并由 Open-Meteo geocoding 取坐标。坐标缓存 `<skill根>/.cache/weather_geo.json`（高德优先，失败回退 Open-Meteo geocoding；写失败忽略；`.cache/` 已 gitignore）
 
 ## 行前票务时间线（tools/booking_timeline.py，2026-10-12 新增）
 
@@ -71,4 +71,4 @@ python3 ~/.hermes/skills/travelmapify/scripts/generate_leaflet_map.py geo.json t
 | 抖音开放平台 | https://open.douyin.com | — | 关键词搜索不向个人开放；数据获取走 MediaCrawler（~/Projects/MediaCrawler） |
 | MediaCrawler | https://github.com/NanmiCoder/MediaCrawler | 开源免费 | Playwright+扫码登录；抖音/小红书/快手/B站/微博/知乎六平台 |
 - **已评估不接**（注释留档防重复踩坑）：DDG（中文查询为空，2026-09-21 下线）、SearXNG（公共实例禁 JSON）、马蜂窝/大众点评（强风控无现成工具）、12306（无稳定公开 API）
-- **扩展位**：`ENGINES` 列表注释区（amap_poi / qweather 等），接入 = 加条目 + `_call_*` 函数
+- **扩展位**：`ENGINES` 列表注释区（amap_poi 等），接入 = 加条目 + `_call_*` 函数；天气查询已独立为 `get_weather`，不走 ENGINES

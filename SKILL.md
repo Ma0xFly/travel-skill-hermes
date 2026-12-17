@@ -272,6 +272,6 @@ read-when: >
 - `examples.md`：查看典型问法与标准回答风格
 - `scripts/helper.py`：辅助解析输入和生成推荐骨架的轻量脚本
 - `tools/booking_timeline.py`：**行前票务时间线**——查放票规则、算抢票时刻、生成 .ics 日历提醒
-- `tools/sources_registry.py`：信源注册表（web_search / travel_notes / poi_detail / weather 四链）
+- `tools/sources_registry.py`：信源注册表（web_search / travel_notes / poi_detail 三链）+ 天气查询入口 `get_weather(city, start_date, days)`，helper 天气请求即调它
 - `references/trip-quality-gates.md`：每日时间账字段表、判定状态与高德实算口径
 - `README-HERMES.md`：Hermes 本地适配总账（改动清单、各信源实测结论、坑位速查）
