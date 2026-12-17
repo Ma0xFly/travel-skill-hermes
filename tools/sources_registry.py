@@ -16,7 +16,7 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 REQUEST_TIMEOUT = 12
@@ -529,7 +529,9 @@ def _fetch_qweather(city: str, start: date, days: int) -> dict:
 
 def _fetch_open_meteo(city: str, start: date, days: int, warnings: list[str]) -> dict:
     today = date.today()
-    max_date = today + timedelta(days=15)
+    # Open-Meteo 的「最远可报日」按 UTC 当天 +15 算：UTC+8 的 0–8 点本地日期比 UTC 早一天，
+    # 按本地 today+15 截断会让边界日期被 API 400（实测 2026-12-18 00:55 请求 2027-01-02 被拒）
+    max_date = min(today, datetime.now(timezone.utc).date()) + timedelta(days=15)
     if start > max_date:
         return _weather_error(city, f"起始日期超出预报范围，最远可报日期为 {max_date.isoformat()}")
 
