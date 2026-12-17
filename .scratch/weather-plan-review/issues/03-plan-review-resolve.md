@@ -2,7 +2,9 @@
 
 **Blocked by:** None (can start immediately；T2 已合并在 main)
 
-**Status:** ready-for-agent
+**Status:** done
+
+> 2026-12-18 验收通过（ticket/03-plan-review-resolve @ abc3b3b → main fast-forward）。主控重跑：py_compile OK；`python3 tests/test_plan_review.py -v` 19 tests OK（exit 0）；独立脚本复核（自写假函数）：loc 直填不调 geocode 且 segments source `coord/amap/coord`；loc 非法（`121.47`、`121.47,31.23,5`、`abc,def`、带空格）→ error exit 2；非泛称 geocode 失败 → search_poi top1 命中 → `amap_poi`；top1 名字不匹配 → `unverified`「POI 未命中」；泛称矩阵（酒店/宾馆/民宿/客栈/住处/车站/火车站/机场/码头 × 附近/周边、全角空格、前后空白）全 True，`如家酒店/全季酒店/虹桥火车站/上海站/虹桥机场T2/酒店大堂/附近酒店` 全 False；泛称无 loc → warning「疑似泛称名称…」且 search_fn 未被调用、段 `unverified`；泛称带 loc → 无 warning 且 `coord`；三个具体名 geocode 失败 → 允许 POI 回退、无 warning、`amap_poi`。真实高德冒烟（/tmp 改 pass.json）：start「人民广场附近」+loc 121.4745,31.2294、end「上海虹桥站」→ exit 0，travel 93，slack 147，unverified 0，来源 coord/amap/amap；原 pass.json（泛称样例）→ exit 0，泛称 warning + 1 段 unverified（酒店）→ pass_with_warnings。diff 仅文件集 4 个文件（tools/plan_review.py、tests/test_plan_review.py、SKILL.md、reference.md），fixture 未动。
 
 **文件集（只允许改这些）:** `tools/plan_review.py`、`tests/test_plan_review.py`、`SKILL.md`、`reference.md`
 
