@@ -426,3 +426,34 @@ python3 build_map.py \
 ### 与 T1/T2 的关系
 
 文件集不交叠（租房 skill vs 旅游 skill），**可与 T1/T2 并行**。
+
+---
+
+## T4（候选，未派，待用户批）：`plan_review` 名称/坐标解析增强
+
+### 背景（实测）
+
+T2 用真实高德跑 `pass.json` 时 2/3 段 `unverified`，原因是泛称 geocode 无结果：
+`酒店 geocode 无结果`、`上海站 geocode 无结果`（只有「上海博物馆→豫园老街」实算 65 分钟）。首末段正好是「酒店→首站」「末站→车站」这种最容易写泛称的段，时间账会被系统性打折。
+
+### 方案（三段式节点解析，优先级从高到低）
+
+1. **显式坐标 `loc`**：`start`/`end`/`stops` 节点新增可选字段 `"loc": "lng,lat"`（GCJ-02，正则校验 `^-?\d+(\.\d+)?,-?\d+(\.\d+)?$`）。有 `loc` 直接当坐标用、**不调 geocode**，分段来源标 `coord`；`name` 仍必填（报告可读），`city` 可省略。`ALLOWED_*_KEYS` 加 `loc`。
+2. **geocode 失败 → POI 搜索回退（仅非泛称）**：`amap_client.search_poi(name, city)` 已有（返回 `PoiItem.location`）。仅当 top1 名称满足「包含查询词（查询词 ≥2 字）或查询词包含 top1 名称」时采信其坐标，来源标 `amap_poi`；否则仍 `unverified`。
+3. **泛称检测**：name 命中泛称表（`酒店|宾馆|民宿|客栈|住处|车站|火车站|机场|码头`）且没有 `loc` → 校验期给 warning「疑似泛称名称，请改具体店名/站名或补 `loc`」；**泛称禁止走第 2 步 POI 回退**（否则会随便抓一个酒店当起点，比 unverified 更糟）；geocode 失败照旧记 `unverified`。
+4. **SKILL.md / reference.md**：`trip.json` 的 `start`/`end`/`stops` 写具体名称（「上海虹桥站」「全季酒店(虹桥店)」）或已知坐标直接写 `loc`；禁止只写「酒店」「车站」。字段表补 `loc` 与 `amap_poi`/`coord` 来源。
+
+### 单测新增（`tests/test_plan_review.py`，仍离线注入假函数）
+
+- `loc` 直填：断言 geocode 未被调用、分段来源 `coord`、用时正常计入。
+- 非泛称 geocode 失败 + 假 POI 命中「上海站」→ 来源 `amap_poi`、不再 unverified。
+- 「酒店」无 loc → 出现泛称 warning，且不触发 POI 回退（`search_fn` 未被调用）。
+- 泛称 + geocode 失败 → 仍 `unverified`，原有放行规则不变。
+
+### 真实高德冒烟
+
+把 `pass.json` 的 `start` 改「全季酒店(上海人民广场店)」、`end` 改「上海虹桥站」（或补 `loc`）重跑，`unverified_segments` 期望 0、首末段有实算分钟数；原 fixture 保留作泛称样例。
+
+### 工时与文件集
+
+约 0.5 天；文件：`tools/plan_review.py`、`tests/test_plan_review.py`、`SKILL.md`、`reference.md`（`amap_client.py` 已有 `search_poi`，不用改）。与 T3 文件集不交叠，可并行。
